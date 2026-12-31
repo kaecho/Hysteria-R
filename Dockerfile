@@ -38,7 +38,11 @@ RUN mkdir src \
 
 COPY src ./src
 
-RUN cargo build --release --locked --bin hysteria-r
+# The source files copied from the build context may carry older mtimes than
+# the dummy binary built above. Cargo's fingerprinting would then reuse the
+# stub and produce an empty image binary, so refresh every source mtime first.
+RUN touch src/*.rs src/proxy/*.rs \
+    && cargo build --release --locked --bin hysteria-r
 
 # Runtime image: only the binary, CA certificates (for outbound TLS such as
 # HTTP auth callbacks and upstream targets) and timezone data.
