@@ -1154,6 +1154,10 @@ fn start_test_server(dir: &Path) -> (ChildGuard, SocketAddr) {
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
+            if !line.starts_with("server ready ") {
+                // Surface server logs in cargo's captured test output on failure.
+                eprintln!("[test server] {line}");
+            }
             let _ = tx.send(line);
         }
     });

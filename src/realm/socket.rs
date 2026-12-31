@@ -238,6 +238,19 @@ impl AsyncUdpSocket for MappedSocket {
 
     fn try_send(&self, transmit: &Transmit<'_>) -> io::Result<()> {
         let destination = map_dest(transmit.destination);
+        // On Windows, supplying an IPv4-mapped source address via IPV6_PKTINFO
+        // together with IP_ECN for an IPv4-mapped destination can make
+        // WSASendMsg fail. Let the OS pick the IPv4 source instead; the socket
+        // is bound to the wildcard address in dual-stack mode.
+        #[cfg(windows)]
+        let src_ip = if destination.is_ipv4()
+            || matches!(destination.ip(), IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some())
+        {
+            None
+        } else {
+            transmit.src_ip.map(map_src_ip)
+        };
+        #[cfg(not(windows))]
         let src_ip = transmit.src_ip.map(map_src_ip);
         let mapped = Transmit {
             destination,
