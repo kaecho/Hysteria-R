@@ -242,6 +242,22 @@ pub async fn accept(
                 .body(())?;
             stream.send_response(response).await?;
             stream.finish().await?;
+            // Drain the (normally empty) request body to EOF. Dropping a
+            // Quinn receive stream before its FIN is read sends STOP_SENDING(0)
+            // to the client, which can race with the client's own FIN and
+            // surface as "Remote reset: 0x0" on loaded machines.
+            let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                let mut total = 0usize;
+                while let Ok(Some(mut chunk)) = stream.recv_data().await {
+                    let n = chunk.remaining();
+                    total = total.saturating_add(n);
+                    chunk.advance(n);
+                    if total > 64 * 1024 {
+                        break;
+                    }
+                }
+            })
+            .await;
             return Ok((id, pacer));
         }
         fallback(site, request, stream, Some(conn.remote_address().ip())).await?;
