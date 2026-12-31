@@ -23,7 +23,7 @@
 | [带宽/拥塞](../src/bbr.rs) / [bandwidth](../src/bandwidth.rs) | BBR 三档（standard/conservative/aggressive）、固定速率 Brutal 兼容（按包 ACK 采样、无上限 cwnd、令牌桶 pacer、8192 分块）、`disableLossCompensation`、`ignoreClientBandwidth` | 非逐包/逐字节复现 Go BBR/Brutal；短传输 250ms/5% 方差大；未重跑完整官方弱网矩阵与 10 Gbps 级 |
 | [管理 API](../src/stats.rs) | 在线数、累计流量、读后清零、断开用户连接、`GET /` | 强制独立密钥；明文 HTTP；缺少 `/dump/streams` |
 | [CLI](../src/main.rs) | `client/server/check/share/ping/speedtest/cert/ech/acl/check-update/version`；QR、`--log-level/--log-format`（env 默认）、配置搜索路径、`ping [ADDRESS]`、`speedtest --duration`、`cert --valid-for/--overwrite`、`ech --aead` 可重复 | 与上游细微差异见[已知差异](#已知差异与限制)（`acl test` 拒绝 port 0/空 host、`check-update` 用 GitHub API、`cert` 默认 host/humantime、`speedtest` 默认按时间、日志 ready 行不受格式影响等） |
-| 系统与发布 | CI：Linux/macOS/Windows 运行时测试+冒烟、musl 静态构建、发布工具自测、Docker；Release：7 归档 + `SHA256SUMS` + GHCR 多架构；`Dockerfile`/`Dockerfile.release`/Makefile/scripts | GitHub 上的 macOS/Windows/musl CI 与 GHCR 首次推送待 v0.4.0 验证；glibc 产物要求 2.39+ |
+| 系统与发布 | CI：Linux/macOS/Windows 运行时测试+冒烟、musl 静态构建、发布工具自测、Docker；Release：7 归档 + `SHA256SUMS` + GHCR 多架构；`Dockerfile`/`Dockerfile.release`/Makefile/scripts | GitHub 上的 macOS/Windows/musl CI、Release 7 资产与 GHCR 多架构镜像已在 v0.4.0 实际通过；glibc 产物要求 2.39+ |
 
 ## 配置要点
 
@@ -225,14 +225,31 @@ v0.4.0 固定速率与自适应 BBR 三档数据、命令与限制详见 [BBR �
 - 自适应 BBR profile（1 MB，无带宽上限）：20 ms/0% 下 standard 60.38、conservative 50.81、aggressive 64.69 Mbps 下载；排序 `aggressive > standard > conservative`。仅代表回环、无队列瓶颈条件。
 - 与 v0.3.0 数据同量级；短传输 250 ms/5% 受尾部丢包/PTO 方差主导。v0.4.0 未重跑完整官方弱网对照矩阵（可用 `scripts/bench_weak_network.py` 复验）。
 
-### CI/CD 本地验证
+### CI/CD 与发布验证
 
-ci-dev2 本地验证（GitHub 运行待 v0.4.0 推送/tag 后确认）：
+**GitHub Actions 实测（v0.4.0）**：
 
-- `scripts/runtime_smoke.py` 在 Linux 上对 glibc 二进制与本地交叉构建的 x86_64 musl 静态二进制均通过（cert、check、ping、speedtest、TCP 64 KiB、UDP）。
-- 本地用 Rust 1.101 + musl 交叉工具链构建 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl` 成功（静态 ELF、无 `PT_INTERP`；aarch64 仅格式校验）。
-- `scripts/test_release_tooling.py` 9 项通过；stub 打包/校验 7 个归档通过；`scripts/verify_release.py` 检查格式/架构/musl 静态链接并在宿主机运行 glibc+musl 产物。
-- 工作流 YAML 语法/actionlint 与 shellcheck 已检查（ci-dev2）；GitHub Actions 上的 macOS/Windows/musl 运行与 GHCR 首次推送尚未执行。
+- CI 运行 [53052774202](https://github.com/kaecho/Hysteria-R/actions/runs/53052774202)（commit `45c7a7c`，tag `v0.4.0`）全部 job 成功：`fmt`、`clippy`、`test`（Linux release 全量测试 + 运行时冒烟）、`runtime-macos`（arm64 + x86_64）、`runtime-windows`（x86_64）、`musl`（x86_64 + aarch64 静态构建与冒烟）、`tooling`、`docker`。
+- Release 工作流 [53055457008](https://github.com/kaecho/Hysteria-R/actions/runs/53055457008) 全部 job 成功：7 个原生构建、`SHA256SUMS` 生成与 `verify_release.py --run-native`、发布前对 glibc/musl x86_64 产物运行 `runtime_smoke.py`、GitHub Release 发布、GHCR 多架构镜像构建推送与 `imagetools`/容器运行验证。
+- Release [v0.4.0](https://github.com/kaecho/Hysteria-R/releases/tag/v0.4.0) 为 Latest，包含 7 个归档 + `SHA256SUMS`；GHCR `ghcr.io/kaecho/hysteria-r` 为 public，tags `0.4.0`、`v0.4.0`、`latest`，平台 `linux/amd64`、`linux/arm64`。
+- 本地验证（ci-dev2 及 lead）：`scripts/runtime_smoke.py` 对 glibc 与 musl x86_64 二进制通过；`scripts/test_release_tooling.py` 9 项通过；stub 打包/校验 7 归档通过；`actionlint`/`hadolint`/`py_compile`/`bash -n` 通过。
+
+### v0.4.0 发布与真实公网部署验证
+
+在 Oracle Cloud `SanJose02-amd`（`129.159.44.80`，Ubuntu 18.04.6 LTS，glibc 2.27，kernel 5.4）上用 **Release 的 musl 静态产物**部署服务端，验证发布资产与真实公网链路（不使用本地回环或官方服务端）：
+
+- 部署包：`hysteria-r_0.4.0_linux_x86_64-musl.tar.gz`（`SHA256SUMS` 校验通过）；服务端二进制 SHA256 `545df9a090811fcf83e1990c8c5db0b87b9e2f217de540084b9b227addad118e`，`hysteria-r 0.4.0`，systemd 常驻（`/opt/hysteria-r/`，`server.yaml` 权限 0600，`hysteria-r.service` 已 enable）。
+- 自签证书：`hysteria-r cert --host "129.159.44.80.sslip.io,129.159.44.80,www.cloudflare.com" --valid-for 90d`；`tls.sniGuard: dns-san`；客户端用 `ca: server.crt` + `pinSHA256`（另测 `insecure: true` + `pinSHA256`）。自签场景下 `ca`、`pinSHA256`、`curl --cacert` 均验证通过；错误 pin 被拒绝（`certificate pin mismatch`）；错误 SNI/无 SNI 被 `dns-san` 拒绝。
+- 服务端配置：`listen: :443`（UDP 443；TCP 443 由服务器既有 Docker 服务占用，未触碰）、`speedTest: true`、`acl.inline: direct(all)`、`ech.keyPath`（ECH 公网名 `www.cloudflare.com`）、`masquerade.type: string` + `listenHTTP: :8080` + `listenHTTPS: :8443`（TCP 8080/8443）。
+- 本地客户端（`129.159.44.80.sslip.io:443`，SNI 与证书 SAN 匹配）实测：
+  - `ping`（QUIC RTT）约 265–359 ms；`ping 127.0.0.1:19011`（经代理 TCP connect）约 204–307 ms。
+  - `speedtest --duration 5s`：下载 93.44 Mbps / 上传 65.83 Mbps（另一次 100.11/68.83）；`--data-size 8388608` 通过。
+  - SOCKS5 与 HTTP 代理（CONNECT 与非 CONNECT）出口 IP 均为 `129.159.44.80`；HTTP 代理非 CONNECT 访问 `http://129.159.44.80:8080/` 与直连 masquerade HTTP/HTTPS 均返回测试站点 200；`Alt-Svc` 正确。
+  - TCP 转发 64 KiB 回显 SHA256 一致；UDP 转发 5/5 回显。
+  - `tls.ech` 客户端（服务端 ECH 终止）出口 IP、ping、HTTP 代理与 3s speedtest（109.32/70.23 Mbps）均通过；`quic.disableChromeParrot: true` + `insecure` + pin 客户端通过。
+  - 官方 Hysteria v2.14.1 客户端（自签 `insecure` + pin）实测：默认模式、ECH 模式（日志 `ech: true`）、`disableChromeParrot: true` 模式均 `udpEnabled: true` 并成功连接；SOCKS5 出口 IP 正确；`ping` 约 283 ms；3s speedtest 下载 52.82 Mbps / 上传 70.15 Mbps；`disableChromeParrot` 下 UDP 转发 5/5 通过（验证 `AssumePeerMaxDatagramFrameSize` 修复）。
+  - 端口跳跃：另起 `listen: :20000-20010` 实例，自动安装 `HYSTERIA-PR-*` iptables REDIRECT 规则；客户端 `server: ...:20000-20010`、`hopInterval: 5s` 下 12s speedtest 下载 114.28 Mbps / 上传 58.26 Mbps（首次尝试遇 QUIC `too many gaps in stream buffer`，重试通过）；停止服务后 iptables 规则与监听清理干净，原有服务器规则未受影响。
+- 说明：真实测试使用的临时 TCP/UDP echo 辅助服务（127.0.0.1:19011/19012）与端口跳跃测试实例已在测试后停止并移除；主服务仅保留 `hysteria-r.service`（UDP 443 + masquerade TCP 8080/8443）。测试凭据未写入仓库，仅保存在服务端 0600 配置与本机测试目录（`~/hysteria-real-test/`，0700）。
 
 ## 已知差异与限制
 
@@ -251,5 +268,5 @@ ci-dev2 本地验证（GitHub 运行待 v0.4.0 推送/tag 后确认）：
 - **ACL/DNS/Geo**：表达式为子集（无闭包/谓词/`if` 块/时间函数）；`matches` 用 Rust regex；`$env` 为 struct-like；`dst.ipv4`/`dst.ipv6` 未解析为空字符串；`client?.ip` 未知为空字符串；GeoSite 仅匹配域名；Geo 自动下载默认访问 `cdn.jsdelivr.net`；显式路径不自动更新；`acl test` 不模拟嗅探；`acl test` 拒绝 port 0/空 host（上游接受）且错误文案为 Rust 风格；`check --server` 离线，缺失自动 Geo 数据库延迟到启动解析。
 - **BBR/Brutal**：BBR 为适配 Quinn 回调的移植，丢失批次/带宽采样/无独立 pacing 与上游有差异；Brutal 未逐字节复现 Go 包级调度；1 MB@250ms/5% 方差大；未重跑完整官方弱网对照与 10 Gbps 级测试；回环 profile 数据不代表公网。
 - **CLI**：`ping` 无地址输出 `RTT`（fork 兼容；有地址为 TCP connect 时间）；`speedtest` 默认按时间 10s（`--data-size 0` 仍按时间）；`cert` 默认 host 为系统主机名（失败回退 localhost）、`--valid-for` 用 humantime（含 `d`）；`check-update` 用 GitHub Releases API（非上游更新 API）；`--log-level/--log-format` 不改变 `server ready`/`client ready`/`TUN listening` 裸 stderr 行；调试 env 在未显式指定级别时提升默认级别；`client --qr` 已 deprecated（用 `share --qr`）。
-- **平台与发布**：完整功能验证仅 Linux x86_64；macOS/Windows 运行时 CI 配置待 v0.4.0 验证；透明代理仅 Linux；TUN macOS/Windows 限制见上；Linux glibc 产物要求 glibc 2.39+（旧发行版用 musl 静态产物）；GitHub Actions 的 macOS/Windows/musl 运行与 GHCR 首次推送尚未在 GitHub 实际执行。
+- **平台与发布**：完整功能验证主要在 Linux x86_64；macOS/Windows 运行时 CI 已在 v0.4.0 实际通过（Linux 专属的 netns/TProxy/TUN 等用例在这些平台按 cfg 跳过）；透明代理仅 Linux；TUN macOS/Windows 限制见上；Linux glibc 产物要求 glibc 2.39+（旧发行版用 musl 静态产物）；GitHub Actions 的 macOS/Windows/musl 运行、Release 7 资产与 GHCR 多架构镜像均已在 v0.4.0 实际验证。
 - **其它**：管理 API 明文、缺 `/dump/streams`；无每用户带宽配额；`auth.http` 超时 8s（上游 10s）；`auth.command` 参数在进程列表可见；无 DNS 出站（仅 ACL 前置 resolver）；无 10 Gbps 级基准；部分跨特性组合（Mimic+ChromeParrot、TUN+Realms、ECH+Gecko、ACME+mTLS）未做端到端验证。

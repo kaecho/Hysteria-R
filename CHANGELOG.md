@@ -57,7 +57,7 @@
 ### 已知限制与未实现
 
 - 代理：本地 HTTP 代理非 CONNECT `https://` 绝对 URI 不支持（需 CONNECT）；CONNECT 必须显式 `host:port`；HTTP/2 h2c/Upgrade/extended CONNECT 为超出上游的增强；SOCKS5 BIND/UDP 分片与上游一致地不支持/忽略；本地代理无 TLS/ALPN h2、无 HTTP/3；`masquerade.listenHTTPS` 仅 HTTP/1.1。
-- 平台：完整功能验证仅 Linux x86_64；macOS/Windows 运行时 CI 待 v0.4.0 验证；透明代理仅 Linux；TUN macOS 实验性/Windows 仅 IPv4 手动路由；Mimic 仅 Linux 且未做真实端到端验证。
+- 平台：完整功能验证主要在 Linux x86_64；macOS/Windows 运行时 CI 已在 v0.4.0 实际通过；透明代理仅 Linux；TUN macOS 实验性/Windows 仅 IPv4 手动路由；Mimic 仅 Linux 且未做真实端到端验证。
 - Realms 仅 UDP 打洞、单对端、无中继回退，依赖外部 rendezvous/STUN，与端口跳跃/Mimic 互斥。
 - ECH 仅 QUIC 端点、密钥不热重载、HRR 未自动化、ECH+Gecko 未验证；SNI-less 在 dns-san/strict 下被拒绝；ACME 单证书、通配符仅 DNS-01、无静态兜底、不支持 namedotcom；ACME+ECH 等组合端到端覆盖见兼容性记录。
 - BBR/Brutal 非逐字节/逐包复现上游；短传输方差大；未重跑完整官方弱网对照与 10 Gbps 级测试。

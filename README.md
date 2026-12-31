@@ -8,7 +8,7 @@
 
 应用和协议代码由 Rust 编写。工程不包含 Go 源码、Go 绑定或现成的 Hysteria 实现；常规构建、运行和测试都不需要官方程序，官方二进制只在互通测试中充当协议对端。使用 Tokio、Quinn、h3、rustls 等通用库；TLS 的 AWS-LC 后端含原生代码，需要可用的本机 C 构建工具。为支持服务端 ECH 终止与 ChromeParrot，仓库内以 `[patch.crates-io]` 方式维护了 `vendor/rustls` 与 `vendor/quinn-proto` 的最小补丁。
 
-**当前仍在完善中。** Linux x86_64 上完成全部功能验证；macOS/Windows 已加入 CI 运行时测试矩阵与运行时冒烟（配置待 v0.4.0 发布验证）。透明代理与 TUN 的平台差异见各专题文档；完整功能对照、限制和实测记录见[兼容性记录](docs/compatibility.md)。
+**当前仍在完善中。** Linux x86_64 上完成全部功能验证；macOS（arm64/x86_64）与 Windows（x86_64）的运行时测试矩阵与运行时冒烟已在 v0.4.0 CI 中通过。透明代理与 TUN 的平台差异见各专题文档；完整功能对照、限制和实测记录见[兼容性记录](docs/compatibility.md)。
 
 ## v0.4.0 功能概览
 
@@ -249,7 +249,7 @@ PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme_dns -- --
 
 ## CI/CD 与发布
 
-仓库：[kaecho/Hysteria-R](https://github.com/kaecho/Hysteria-R)。v0.4.0 的 CI/CD 配置已写入工作区；**GitHub 上的 macOS/Windows/musl CI 与 GHCR 首次推送尚未实际执行**，待 v0.4.0 推送/tag 后验证。以下为配置与本地已验证内容。
+仓库：[kaecho/Hysteria-R](https://github.com/kaecho/Hysteria-R)。v0.4.0 的 CI 与发布工作流已在 GitHub 实际运行通过：Linux/macOS（arm64、x86_64）/Windows 运行时测试与冒烟、musl 静态构建、Docker、发布工具自测全部成功；Release 已发布 7 个归档 + `SHA256SUMS`，GHCR 多架构镜像 `ghcr.io/kaecho/hysteria-r:0.4.0`（含 `latest`）已推送并公开。以下为配置与验证记录。
 
 ### CI
 
@@ -316,7 +316,7 @@ docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
 
 [Makefile](Makefile) 提供 `make check`、`make build`、`make package`、`make package-musl`、`make release-local`、`make release-local-musl`、`make verify-all`（校验 7 个归档）、`make runtime-smoke`、`make test-tooling`、`make test-network`、`make docker` 等本地辅助目标；发布脚本在 [scripts/](scripts/)。
 
-**本地已验证（ci-dev2）**：`scripts/runtime_smoke.py` 在 Linux 上对 glibc 二进制与本地交叉构建的 x86_64 musl 静态二进制均通过（ping/speedtest/TCP/UDP）；本地用 Rust 1.101 + musl 交叉工具链构建 x86_64-musl、aarch64-musl 均成功（静态 ELF、无解释器；aarch64 仅格式校验）；`scripts/test_release_tooling.py` 9 项通过；stub 打包/校验 7 资产通过。GitHub 上的 macOS/Windows/musl CI 与 GHCR 首次推送待 v0.4.0 验证。
+**本地已验证（ci-dev2）**：`scripts/runtime_smoke.py` 在 Linux 上对 glibc 二进制与本地交叉构建的 x86_64 musl 静态二进制均通过（ping/speedtest/TCP/UDP）；本地用 Rust 1.101 + musl 交叉工具链构建 x86_64-musl、aarch64-musl 均成功（静态 ELF、无解释器；aarch64 仅格式校验）；`scripts/test_release_tooling.py` 9 项通过；stub 打包/校验 7 资产通过。GitHub 上的 macOS/Windows/musl CI、Release 7 资产与 GHCR 多架构镜像均已在 v0.4.0 实际验证通过；真实公网部署记录见[兼容性记录](docs/compatibility.md#v040-发布与真实公网部署验证)。
 
 ## 限制与未实现
 
@@ -328,7 +328,7 @@ docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
   - SOCKS5 BIND 返回 code 7、UDP 分片（FRAG≠0）丢弃且不重组——与上游一致的不支持项；SOCKS5 UDP ASSOCIATE 正常。
   - 不支持本地代理的 HTTP/3；HTTP/2 仅 h2c prior knowledge；不提供 WebSocket 之外的 extended CONNECT 协议。
 - **平台与系统集成**：
-  - 完整功能验证仅在 Linux x86_64；macOS/Windows 的运行时测试与冒烟已加入 CI 配置，待 v0.4.0 验证。
+  - 完整功能验证主要在 Linux x86_64；macOS/Windows 的运行时测试与冒烟已在 v0.4.0 CI 实际通过（Linux 专属的 netns/TProxy/TUN 等用例在这些平台按 cfg 跳过）。
   - 透明代理仅 Linux；Windows/macOS 不支持透明代理；UDP TProxy 单包上限 4096 字节；不代理 ICMP。
   - TUN：Linux 完整支持；macOS 实验性（未在 CI 验证）；Windows 仅 IPv4/手动路由（无 IPv6/自动路由）；不重组 IP 分片；UDP >4096 丢弃；最多 256 TCP 流/128 UDP 会话。
   - Mimic 仅 Linux，依赖外部二进制/内核 eBPF，未做真实 Mimic 端到端验证；与端口跳跃/Realms/服务端端口范围互斥。
