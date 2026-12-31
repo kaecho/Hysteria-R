@@ -591,6 +591,10 @@ mod tests {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(10)).await;
             let _ = peer.send_to(&packet, client_addr).await;
+            // Keep the socket open while `punch` is still probing. If the peer
+            // closes first, Windows surfaces the resulting ICMP port-unreachable
+            // as WSAECONNRESET instead of a timeout.
+            tokio::time::sleep(Duration::from_millis(300)).await;
         });
         let err = punch(
             &client,
@@ -702,7 +706,7 @@ mod tests {
     async fn server_harness() -> ServerHarness {
         let bound = BoundSocket::bind(AddrFamily::V4, 0, &Sockopts::default()).unwrap();
         let kind = bound.kind();
-        let server_addr = bound.local_addr().unwrap();
+        let server_addr = addr_of(&bound);
         let socket = bound.into_quinn().unwrap();
         let (conn, events) = PunchPacketConn::new(socket, kind);
         let puncher = ServerPuncher::new(conn.clone(), events);

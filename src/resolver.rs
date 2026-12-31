@@ -254,7 +254,7 @@ impl Resolver {
             return ResolveInfo::from_ip(ip);
         }
         match &self.kind {
-            ResolverKind::System => resolve_system(host).await,
+            ResolverKind::System => resolve_system(host, self.timeout).await,
             ResolverKind::Udp { addr } => {
                 let addr = addr.clone();
                 let timeout = self.timeout;
@@ -394,9 +394,16 @@ fn normalize_doh_url(raw: &str) -> Result<String> {
     Ok(format!("{scheme}://{normalized}{path}"))
 }
 
-async fn resolve_system(host: &str) -> ResolveInfo {
-    match tokio::net::lookup_host((host, 0)).await {
-        Ok(addrs) => {
+async fn resolve_system(host: &str, timeout: Duration) -> ResolveInfo {
+    match tokio::time::timeout(timeout, tokio::net::lookup_host((host, 0))).await {
+        Err(_) => ResolveInfo {
+            err: Some(format!(
+                "system DNS lookup timed out after {}ms",
+                timeout.as_millis()
+            )),
+            ..Default::default()
+        },
+        Ok(Ok(addrs)) => {
             let mut info = ResolveInfo::default();
             for addr in addrs {
                 match addr.ip().to_canonical() {
@@ -413,7 +420,7 @@ async fn resolve_system(host: &str) -> ResolveInfo {
             }
             info
         }
-        Err(err) => ResolveInfo {
+        Ok(Err(err)) => ResolveInfo {
             err: Some(err.to_string()),
             ..Default::default()
         },

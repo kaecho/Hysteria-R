@@ -266,6 +266,22 @@ mod tests {
     use std::time::Duration;
     use tokio::net::UdpSocket;
 
+    /// `BoundSocket` binds wildcard addresses; sending to 0.0.0.0/:: fails on
+    /// some platforms (macOS returns EHOSTUNREACH), so tests target loopback.
+    fn loopback_addr(addr: SocketAddr) -> SocketAddr {
+        match addr {
+            SocketAddr::V4(v4) if v4.ip().is_unspecified() => SocketAddr::new(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                v4.port(),
+            ),
+            SocketAddr::V6(v6) if v6.ip().is_unspecified() => SocketAddr::new(
+                std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+                v6.port(),
+            ),
+            other => other,
+        }
+    }
+
     struct Harness {
         peer: UdpSocket,
         demux: Arc<PunchPacketConn>,
@@ -283,7 +299,7 @@ mod tests {
     async fn harness() -> Harness {
         let bound = BoundSocket::bind(AddrFamily::V4, 0, &Sockopts::default()).unwrap();
         let kind = bound.kind();
-        let local = bound.local_addr().unwrap();
+        let local = loopback_addr(bound.local_addr().unwrap());
         let socket = bound.into_quinn().unwrap();
         let (demux, punch_rx) = PunchPacketConn::new(socket, kind);
         let stun_rx = demux.subscribe_stun();
@@ -400,7 +416,7 @@ mod tests {
     async fn payload_passes_through_and_is_not_confused_with_punch() {
         let bound = BoundSocket::bind(AddrFamily::V4, 0, &Sockopts::default()).unwrap();
         let kind = bound.kind();
-        let local = bound.local_addr().unwrap();
+        let local = loopback_addr(bound.local_addr().unwrap());
         let socket = bound.into_quinn().unwrap();
         let (demux, _punch_rx) = PunchPacketConn::new(socket, kind);
         let meta = new_punch_metadata().unwrap();

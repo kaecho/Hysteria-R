@@ -2014,7 +2014,9 @@ async fn read_request_head(stream: &mut TcpStream) -> std::io::Result<Option<Vec
 
 async fn serve_http01_connection(mut stream: TcpStream, lookup: KeyAuthLookup) {
     let exchange = async {
-        let reply = match read_request_head(&mut stream).await? {
+        let head = read_request_head(&mut stream).await?;
+        let oversized = head.is_none();
+        let reply = match head {
             Some(head) => http01_response(&head, lookup.as_ref()),
             None => http_response(
                 431,
@@ -2024,6 +2026,21 @@ async fn serve_http01_connection(mut stream: TcpStream, lookup: KeyAuthLookup) {
             ),
         };
         stream.write_all(reply.as_bytes()).await?;
+        if oversized {
+            // The client may still be writing the oversized header block.
+            // Drain briefly so closing the socket does not send a TCP RST
+            // that can discard the 431 response on some platforms.
+            let _ = timeout(Duration::from_millis(100), async {
+                let mut sink = [0u8; 4096];
+                loop {
+                    match stream.read(&mut sink).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .await;
+        }
         stream.shutdown().await
     };
     let _ = timeout(HTTP_IO_TIMEOUT, exchange).await;

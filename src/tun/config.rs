@@ -532,7 +532,9 @@ mod tests {
         let mut cfg = tun();
         assert!(TunConfig::from_config(&cfg).is_err(), "empty name");
 
-        cfg.name = "a".repeat(16);
+        // 129 bytes exceeds every platform's interface name limit
+        // (Linux 15, macOS utunN, Windows 128).
+        cfg.name = "a".repeat(129);
         assert!(TunConfig::from_config(&cfg).is_err(), "name too long");
 
         cfg.name = "utun8".into();

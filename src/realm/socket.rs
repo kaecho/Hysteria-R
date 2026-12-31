@@ -102,8 +102,10 @@ fn map_src_ip(ip: IpAddr) -> IpAddr {
 
 fn bind_std(domain: Domain, addr: SocketAddr, only_v6: bool) -> io::Result<std::net::UdpSocket> {
     let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    if only_v6 {
-        socket.set_only_v6(true)?;
+    // Windows defaults IPv6 sockets to IPV6_V6ONLY=1, so explicitly set the
+    // flag for both dual-stack (false) and v6-only (true) sockets.
+    if matches!(addr, SocketAddr::V6(_)) {
+        socket.set_only_v6(only_v6)?;
     }
     socket.set_nonblocking(true)?;
     socket.bind(&addr.into())?;
