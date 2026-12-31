@@ -22,7 +22,7 @@
 //!   for local/private endpoints (upstream only accepts HTTPS).
 
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
     sync::{Arc, Once},
     time::Duration,
 };
@@ -395,15 +395,38 @@ fn normalize_doh_url(raw: &str) -> Result<String> {
 }
 
 async fn resolve_system(host: &str, timeout: Duration) -> ResolveInfo {
-    match tokio::time::timeout(timeout, tokio::net::lookup_host((host, 0))).await {
-        Err(_) => ResolveInfo {
-            err: Some(format!(
-                "system DNS lookup timed out after {}ms",
-                timeout.as_millis()
-            )),
-            ..Default::default()
-        },
-        Ok(Ok(addrs)) => {
+    // Run the blocking OS resolver on a detached thread. Tokio's blocking
+    // pool waits for tasks during runtime shutdown, so a hung mDNSResponder
+    // lookup (seen on macOS CI) would otherwise hang the process even after
+    // the timeout below fires.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let owned = host.to_owned();
+    std::thread::spawn(move || {
+        let result = (owned.as_str(), 0u16)
+            .to_socket_addrs()
+            .map(|addrs| addrs.collect::<Vec<_>>());
+        let _ = tx.send(result);
+    });
+    let result = match tokio::time::timeout(timeout, rx).await {
+        Err(_) => {
+            return ResolveInfo {
+                err: Some(format!(
+                    "system DNS lookup timed out after {}ms",
+                    timeout.as_millis()
+                )),
+                ..Default::default()
+            };
+        }
+        Ok(Err(_)) => {
+            return ResolveInfo {
+                err: Some("system resolver thread stopped".into()),
+                ..Default::default()
+            };
+        }
+        Ok(Ok(result)) => result,
+    };
+    match result {
+        Ok(addrs) => {
             let mut info = ResolveInfo::default();
             for addr in addrs {
                 match addr.ip().to_canonical() {
@@ -420,7 +443,7 @@ async fn resolve_system(host: &str, timeout: Duration) -> ResolveInfo {
             }
             info
         }
-        Ok(Err(err)) => ResolveInfo {
+        Err(err) => ResolveInfo {
             err: Some(err.to_string()),
             ..Default::default()
         },
