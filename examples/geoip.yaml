@@ -1,0 +1,26 @@
+# GeoIP/GeoSite ACL 服务端示例。
+# 使用前先获取 v2fly 格式的数据文件（仓库不内置、不自动下载，详见 docs/geoip.md）：
+#   curl -L -o geoip.dat   https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
+#   curl -L -o geosite.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+# 并生成证书：./target/release/hysteria-r cert --host localhost
+# 校验：./target/release/hysteria-r check --server -c examples/geoip.yaml
+listen: 127.0.0.1:8443
+tls:
+  cert: server.crt
+  key: server.key
+auth:
+  type: userpass
+  userpass:
+    demo: local-demo-only
+acl:
+  geoip: geoip.dat
+  geosite: geosite.dat
+  inline:
+    # 规则按顺序首条命中；reject 放前面，白名单末尾用 reject(all)。
+    - reject(geoip:private)
+    - reject(geosite:category-ads-all)
+    - reject(geosite:google@ads)
+    - direct(geosite:cn, tcp/443)
+    - direct(geosite:cn, tcp/80)
+    - reject(geoip:cn)
+    - direct(all)

@@ -1,0 +1,11 @@
+/target/
+*.key
+*.pem
+*.crt
+.env
+__pycache__/
+/geoip.dat
+/geosite.dat
+/acme/
+/dist/
+*.log

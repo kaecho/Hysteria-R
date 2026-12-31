@@ -1,0 +1,16 @@
+# Linux 透明代理（TPROXY）客户端示例。详见 docs/transparent.md。
+# 仅 Linux；需要 root 或 CAP_NET_ADMIN（IP_TRANSPARENT / TPROXY 规则）。
+# 地址族：`:2500` 仅 IPv4；`[::]:2500` 对 TCP TProxy 是双栈，对 UDP TProxy 仅 IPv6
+# （UDP 双栈需分别运行 :2500 与 [::]:2500 两个配置/进程）。
+# 先执行：./target/release/hysteria-r cert --host localhost
+server: 127.0.0.1:8443
+auth: "demo:local-demo-only"
+tls:
+  sni: localhost
+  ca: server.crt
+# TProxy 需要配合 mangle TPROXY 规则和策略路由（fwmark + local default 路由），见 docs/transparent.md。
+tcpTProxy:
+  listen: :2500
+udpTProxy:
+  listen: :2500
+  timeout: 60s

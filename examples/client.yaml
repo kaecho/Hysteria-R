@@ -1,0 +1,18 @@
+# 默认客户端示例：在项目根目录运行。证书由 hysteria-r cert --host localhost 生成。
+# 端口跳跃、Gecko、ECH、透明代理等示例见 examples/ 下的其它文件与 docs/ 文档。
+server: 127.0.0.1:8443
+auth: "demo:local-demo-only"
+tls:
+  sni: localhost
+  ca: server.crt
+socks5:
+  listen: 127.0.0.1:1080
+http:
+  listen: 127.0.0.1:1080
+tcpForwarding:
+  - listen: 127.0.0.1:19000
+    remote: 127.0.0.1:9000
+udpForwarding:
+  - listen: 127.0.0.1:19000
+    remote: 127.0.0.1:9000
+    timeout: 60s

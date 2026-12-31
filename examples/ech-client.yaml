@@ -1,0 +1,16 @@
+# 客户端 ECH 示例：连接启用了 ECH 的服务端（Rust 服务端不支持 ECH 终止）。
+# 下方 ech 是一份演示用 ECHConfigList（公钥配置，非凭据；对应私钥未包含在仓库中），
+# 请替换为自己用官方 `hysteria ech --public-name ...` 或 sing-box 生成的配置。
+# 服务端配置示例与生成步骤见 docs/ech.md；官方服务端监听 127.0.0.1:18443。
+server: 127.0.0.1:18443
+auth: "demo:local-demo-only"
+tls:
+  # 真实服务器域名，用于证书验证；证书 SAN 需包含它和 ECH 公开域名。
+  sni: inner.example.com
+  ca: server.crt
+  # 也可以是 base64 文件路径，或官方 `hysteria ech` 生成的 ech.pem（读取 ECH CONFIGS 块）。
+  ech: AEX+DQBBKgAgACBrnuA4wR8MtBKPaPJ4vN3JH1bZed5mLp0qPl7l+hUrIwAEAAEAAQAScHVibGljLmV4YW1wbGUuY29tAAA=
+socks5:
+  listen: 127.0.0.1:1080
+http:
+  listen: 127.0.0.1:1080

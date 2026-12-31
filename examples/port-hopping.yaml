@@ -1,0 +1,19 @@
+# 在项目根目录运行。先执行：
+#   ./target/release/hysteria-r cert --host localhost
+# 再按 docs/port-hopping.md 在服务端/本机把 UDP 20000-20002 重定向到 8443：
+#   sudo iptables -t nat -A OUTPUT -p udp --dport 20000:20002 -j REDIRECT --to-ports 8443
+# 服务端可直接使用 examples/server.yaml（监听 127.0.0.1:8443）。
+server: 127.0.0.1:20000-20002
+auth: "demo:local-demo-only"
+tls:
+  sni: localhost
+  ca: server.crt
+socks5:
+  listen: 127.0.0.1:1080
+http:
+  listen: 127.0.0.1:1080
+transport:
+  type: udp
+  udp:
+    # 固定间隔，默认 30s；也可改用 minHopInterval + maxHopInterval（均须在 5s..3600s）
+    hopInterval: 10s

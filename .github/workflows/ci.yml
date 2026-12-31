@@ -1,0 +1,173 @@
+name: CI
+
+# Runs on every branch push, pull request and manual dispatch. Tag pushes are
+# handled by release.yml so that releases are built and published only once.
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: CI only reads the repository.
+permissions:
+  contents: read
+
+# Cancel superseded runs on the same ref (for example, a new push to a PR).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+# Toolchain and action versions are pinned to the releases verified for this
+# project (Rust 1.101.0, see README.md). When bumping Rust, update the
+# dtolnay/rust-toolchain refs here and in release.yml plus the rust:* base
+# image in Dockerfile together.
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          components: clippy
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2.9.3
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  test:
+    name: Test (release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.101.0
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2.9.3
+
+      - name: Run tests
+        run: cargo test --release --locked
+
+  # Exercises the release tooling (metadata validation, packaging, checksums
+  # and archive verification) with a stub binary, so release-only scripts are
+  # still tested on every pull request.
+  tooling:
+    name: Release tooling
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check script syntax
+        run: |
+          set -euo pipefail
+          bash -n scripts/release_meta.sh
+          python3 -m py_compile \
+            scripts/package_release.py \
+            scripts/release_checksums.py \
+            scripts/verify_release.py
+
+      - name: Smoke test release metadata
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          git tag -f "v$version"
+          EVENT_NAME=workflow_dispatch REF_NAME=main bash scripts/release_meta.sh
+
+      - name: Smoke test packaging and verification
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          tmp="$(mktemp -d)"
+          printf '#!/bin/sh\necho "hysteria-r %s"\n' "$version" > "$tmp/hysteria-r"
+          chmod +x "$tmp/hysteria-r"
+          for target in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64; do
+            python3 scripts/package_release.py \
+              --version "$version" \
+              --target "$target" \
+              --binary "$tmp/hysteria-r" \
+              --out-dir "$tmp/dist"
+          done
+          python3 scripts/release_checksums.py generate --dir "$tmp/dist"
+          python3 scripts/verify_release.py --dir "$tmp/dist" --version "$version" --run-native
+
+  # Builds the Dockerfile on every change so image regressions are caught
+  # before a release. The image is loaded locally and smoke-tested only; it is
+  # not pushed to a registry.
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Keep CI artifacts focused on release archives; the build summary is
+      # still written to the job summary.
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          push: false
+          load: true
+          tags: hysteria-r:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test image
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$(docker run --rm hysteria-r:ci version)"
+          echo "$output"
+          [[ "$output" == hysteria-r\ * ]]
+          docker run --rm --entrypoint sh hysteria-r:ci -c \
+            'test -f /etc/ssl/certs/ca-certificates.crt && command -v hysteria-r >/dev/null'

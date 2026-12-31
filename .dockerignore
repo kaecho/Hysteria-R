@@ -1,0 +1,20 @@
+# Build context only needs Cargo.toml, Cargo.lock, src/ and Dockerfile.
+.git
+.github
+.gitignore
+.dockerignore
+target
+dist
+docs
+tests
+examples
+scripts
+Makefile
+README.md
+LICENSE.upstream.md
+*.key
+*.pem
+*.crt
+.env
+__pycache__
+.DS_Store

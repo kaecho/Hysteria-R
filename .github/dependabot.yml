@@ -1,0 +1,15 @@
+version: 2
+
+# Keep the pinned GitHub Actions in .github/workflows up to date. Cargo
+# dependencies are managed with the source changes instead (Cargo.lock is
+# committed and CI builds with --locked); add a cargo ecosystem entry here if
+# automated dependency bumps are wanted later.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - '*'
