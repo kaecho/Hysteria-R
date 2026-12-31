@@ -599,6 +599,10 @@ async fn start_server_with(
             eprintln!("test server ended: {e}");
         }
     });
+    // Give the server task a chance to enter its accept loop before the client
+    // performs its first QUIC handshake; without this, loaded machines can race
+    // the listener startup and observe a reset.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     Ok((addr, cert, task))
 }
 

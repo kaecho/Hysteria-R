@@ -665,7 +665,6 @@ async fn execute(cli: Cli) -> Result<()> {
                 spawn_update_check();
             }
             let server = Server::bind(server_config(path, args)?).await?;
-            eprintln!("server ready {}", server.local_addr()?);
             server.run().await?;
         }
         Command::Cert {

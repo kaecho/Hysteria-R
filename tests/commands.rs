@@ -878,7 +878,16 @@ impl MockServer {
                         );
                         let _ = stream.write_all(response.as_bytes());
                         let _ = stream.flush();
-                        break;
+                        // Half-close and briefly drain so the response is fully
+                        // delivered before the socket is dropped. On Windows an
+                        // immediate close can surface as a reset in reqwest.
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut sink = [0u8; 64];
+                        while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+                        if stop_thread.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                            break;
+                        }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         if stop_thread.load(Ordering::Relaxed) || Instant::now() >= deadline {

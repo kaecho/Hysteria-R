@@ -355,6 +355,11 @@ impl Server {
         if let Some(runtime) = &realm {
             runtime.start();
         }
+        // Announce readiness from inside `run` so callers only observe the
+        // ready line once the endpoint is about to be polled for connections.
+        if let Ok(addr) = endpoint.local_addr() {
+            eprintln!("server ready {addr}");
+        }
         let result = async {
             let mut tasks = JoinSet::new();
             let mut masq_tasks = JoinSet::new();
