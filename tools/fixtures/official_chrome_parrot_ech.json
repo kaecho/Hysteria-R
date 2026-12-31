@@ -1,0 +1,515 @@
+{
+  "datagram_count": 2,
+  "packets": [
+    {
+      "index": 0,
+      "size": 1250,
+      "from": "127.0.0.1:40552",
+      "kind": "initial",
+      "first_byte": "0xc7",
+      "version": 1,
+      "dcid_len": 8,
+      "dcid": "72170cd0302eb515",
+      "scid_len": 0,
+      "scid": "",
+      "token_len": 0,
+      "length": 1232,
+      "pn_len": 1,
+      "pn": 1,
+      "header_len": 19,
+      "payload_len": 1215,
+      "frames": [
+        {
+          "type": "CRYPTO",
+          "offset": 1035,
+          "len": 467,
+          "frame_len": 472,
+          "data": "8a0919042599579700a704b011891142da379852667716013b287dc2b05edb714f76878c053c619d64218b4609a02184f2011062291c597b0e420843035947f9c51888bba343cb673520a04b9a99e768a2fb1615bd74bb9e19cce0da3b62d62f3d601ecf86ca99c30f12b4cb3e8278b9444bce5bb6a5caa0952a5e5e74c55a6359c31a09d2f83089e11b349230493400ea98af72120710e557bf5b790b054dc3a165002b0e6dc713914cbe5d54a7e4aaa000642098511b2f86106452cabda6ba583252ad82a2b8460612877ff5fc669a0f64eee4a3a638528f1228a6e44a368a185abb98ed5239f234fff2e1f521ac9ca128b139d768024f421243fdc0c01a70001d0020e04911d4287a2fd70542edde0256ab13db81bfa7f728218e35b686b501709f54fe0d00fa000001000198002005e402cfba9ad6c50ae59924401b5667c8d41be5dc242789438f956db589ad7100d008ea6591982e6f616bab54991cba7ca7ba435443b1177ba09179e1bf7261d843554af89c3a4d5a30d32149ce77beeb9255f95a568fdd040c0364392bcd2e1ef13e947b9502ccfb4bb725c3fa6cbb7f6f7b0fbb689c5d6a0fd800c277e6ce76e74f69e7b4db25b0bff8aa79814763d069fb4af37303176e237ccc3b181fd680f082"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 25,
+          "len": 34,
+          "frame_len": 37,
+          "data": "798c5a5c114d834ce0ce31fe3b00000613011302130301000768000a000a000811ec"
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 1502,
+          "len": 170,
+          "frame_len": 175,
+          "data": "c1d122d5deb0cbd297c829ac103247375837325be4933dce5bc4fc6a6dce77e6569e4a0d9975ac48e1f73d1ad066175f9763cd5556482473a688da305ae0cedac63785e3bbaac78d102195c52fac9d001000050003026833001b000302000244cd00050003026833002d00020101002b00030203040000001700150000127075626c69632e6578616d706c652e636f6dca3400ba00b80582df1302010582df1302060582df13020d0582"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 1672,
+          "len": 138,
+          "frame_len": 143,
+          "data": "df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d67909"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 5,
+          "len": 20,
+          "frame_len": 23,
+          "data": "0351d96630e219ed98e33772259693462f236eee"
+        },
+        {
+          "type": "PADDING",
+          "len": 32
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 1,
+          "len": 4,
+          "frame_len": 7,
+          "data": "00079703"
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 0,
+          "len": 1,
+          "frame_len": 4,
+          "data": "01"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "PADDING",
+          "len": 155
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 1810,
+          "len": 137,
+          "frame_len": 142,
+          "data": "0804d679090a04d679090b04d679090c04d679090d04d679090f000d0014001204030804040105030805050108060601020100390053d8e80ad8e14bafbe037b5582110c00000001ea4aea2a000000010104800075300704806000007128044f52494708024064200480010000040480f000000604806000000f0005048060000009024067030245c0"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "PADDING",
+          "len": 16
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "size": 1250,
+      "from": "127.0.0.1:40552",
+      "kind": "initial",
+      "first_byte": "0xc6",
+      "version": 1,
+      "dcid_len": 8,
+      "dcid": "72170cd0302eb515",
+      "scid_len": 0,
+      "scid": "",
+      "token_len": 0,
+      "length": 1232,
+      "pn_len": 2,
+      "pn": 2,
+      "header_len": 20,
+      "payload_len": 1214,
+      "frames": [
+        {
+          "type": "CRYPTO",
+          "offset": 883,
+          "len": 7,
+          "frame_len": 11,
+          "data": "7640b71302afb3"
+        },
+        {
+          "type": "PADDING",
+          "len": 77
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 59,
+          "len": 500,
+          "frame_len": 504,
+          "data": "001d00170018003304ea04e811ec04c0b472a57e044330585a344c5bd5430f2cf699f4534ba7913faed4cee7b6997a934c1c32982ed6babcc2b662921d1fc289420637482796c2c68f1a23a15c156299e48666e460d8bbc8461218c1e011e8367e8d887603f08aba0595484b94f60c319dd6725f893d1aca3f20c946f1a587ee5b55127b650cf1a8afd55ca49b8643135a42a776c0967084425dff367b5f7195547a2bed656946e1ca69f12421599cf77278b16c453361a00a4310bd43219e543b649a15f3eb611c53b87bebb3a59c4a79b143e3294053ab892e162b42a04050042cca38bcc1009bd1e268c89c41c2a8cd8abb74c17a7b7e38b244671a14fab40f34cd1a26b89291597cdc14401c0da2da7763782c307a354c957cd37677ea24bba02811e4883b7a7c1a882713b8d07dc252be03493fb84a292a8136fb94651ca902edc1782b02866da6b808649f53556a1ef3a58d16bc1a86c2529b805f7b99f70431bf0773e06886e151411f5323f7f25e00587471f3836c1907b968a991ea5d54501ce223a4797987dcaa884b595371b2546034308e65673f25087e46509fe65276367d01d49ac6f9934df0a542e07f2be31789aab695d47867f727832948f450454af144513940b89c97ea757436cb1a9c043d8a8127e192162fb43b9a8a0820e26a9ea86a4cea356440083ab9b15fec7865"
+        },
+        {
+          "type": "PADDING",
+          "len": 10
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 905,
+          "len": 34,
+          "frame_len": 38,
+          "data": "1fbbc4604a069e81a97c87e074924ab4e70298db9112806c78d7ca6e007c1905b22d"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "PADDING",
+          "len": 2
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 890,
+          "len": 15,
+          "frame_len": 19,
+          "data": "4281a5bf5c748615999d176c821697"
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 559,
+          "len": 324,
+          "frame_len": 329,
+          "data": "369ec9667ce12180a2da1c62f10908525a8d6a506d94413b3c4d8f4aacf9fba5b57a9038d94f3fba66fb2555b7607dc01c758147267a984764dc03ac0204f99a1d0b9837d692ba3c7c8a6ae55c13e5887827635a68a58a5c996106533b657c3571293aec5bd2095825bc4af253ba37db5db45b380a653e977406e0f60d0141c2b0c65ad8638b44329a118331f951459e012bfd072f4f376df557c28f13aa30e59e649248d0b171240600f0a268827c29142ab94a9831d58b556205294f79248a679079c22144d57672d47f8347c5952b90b5b67d3a949d289107c72c9f7bb9949f21511ab907f160342ed65a2cf918d5e62da45037ef64c6066845a0511474f40b594b1f52c2aba3b499ba0273c1815af731c1cd675721c541511a186e0919720691ab83087b4412c8017500b8590e39ce013a6610f311d7357635111ec33a8cd4503fd9"
+        },
+        {
+          "type": "PING"
+        },
+        {
+          "type": "PADDING",
+          "len": 116
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 959,
+          "len": 76,
+          "frame_len": 81,
+          "data": "cd06942330f24e72c0cfd9a6c3b3f8a227d4a6b31661109b7ef9853efb07a40585239284c158e89ee5db03faa2bf2ea473bdbb8b00d805c72593120382bbb1c93f90448ce524313882436472"
+        },
+        {
+          "type": "CRYPTO",
+          "offset": 939,
+          "len": 20,
+          "frame_len": 24,
+          "data": "e09bcb358cad2b19be8bc0902209141bc3a96419"
+        },
+        {
+          "type": "PADDING",
+          "len": 1
+        }
+      ]
+    }
+  ],
+  "crypto_stream_len": 1947,
+  "crypto_contiguous": true,
+  "client_hello": {
+    "handshake_len": 1943,
+    "total_len": 1947,
+    "legacy_version": "0303",
+    "random": "51d96630e219ed98e33772259693462f236eee798c5a5c114d834ce0ce31fe3b",
+    "session_id_len": 0,
+    "session_id": "",
+    "cipher_suites": [
+      4865,
+      4866,
+      4867
+    ],
+    "cipher_suites_hex": [
+      "0x1301",
+      "0x1302",
+      "0x1303"
+    ],
+    "compression_methods": [
+      0
+    ],
+    "extensions_len": 1896,
+    "extension_order": [
+      10,
+      51,
+      65037,
+      16,
+      27,
+      17613,
+      45,
+      43,
+      0,
+      51764,
+      13,
+      57
+    ],
+    "extension_order_hex": [
+      "0x000a",
+      "0x0033",
+      "0xfe0d",
+      "0x0010",
+      "0x001b",
+      "0x44cd",
+      "0x002d",
+      "0x002b",
+      "0x0000",
+      "0xca34",
+      "0x000d",
+      "0x0039"
+    ],
+    "extensions": [
+      {
+        "type": 10,
+        "type_hex": "0x000a",
+        "len": 10,
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ]
+      },
+      {
+        "type": 51,
+        "type_hex": "0x0033",
+        "len": 1258,
+        "shares": [
+          {
+            "group": 4588,
+            "len": 1216,
+            "key_hex": "b472a57e044330585a344c5bd5430f2cf699f4534ba7913faed4cee7b6997a934c1c32982ed6babcc2b662921d1fc289420637482796c2c68f1a23a15c156299e48666e460d8bbc8461218c1e011e8367e8d887603f08aba0595484b94f60c319dd6725f893d1aca3f20c946f1a587ee5b55127b650cf1a8afd55ca49b8643135a42a776c0967084425dff367b5f7195547a2bed656946e1ca69f12421599cf77278b16c453361a00a4310bd43219e543b649a15f3eb611c53b87bebb3a59c4a79b143e3294053ab892e162b42a04050042cca38bcc1009bd1e268c89c41c2a8cd8abb74c17a7b7e38b244671a14fab40f34cd1a26b89291597cdc14401c0da2da7763782c307a354c957cd37677ea24bba02811e4883b7a7c1a882713b8d07dc252be03493fb84a292a8136fb94651ca902edc1782b02866da6b808649f53556a1ef3a58d16bc1a86c2529b805f7b99f70431bf0773e06886e151411f5323f7f25e00587471f3836c1907b968a991ea5d54501ce223a4797987dcaa884b595371b2546034308e65673f25087e46509fe65276367d01d49ac6f9934df0a542e07f2be31789aab695d47867f727832948f450454af144513940b89c97ea757436cb1a9c043d8a8127e192162fb43b9a8a0820e26a9ea86a4cea356440083ab9b15fec7865369ec9667ce12180a2da1c62f10908525a8d6a506d94413b3c4d8f4aacf9fba5b57a9038d94f3fba66fb2555b7607dc01c758147267a984764dc03ac0204f99a1d0b9837d692ba3c7c8a6ae55c13e5887827635a68a58a5c996106533b657c3571293aec5bd2095825bc4af253ba37db5db45b380a653e977406e0f60d0141c2b0c65ad8638b44329a118331f951459e012bfd072f4f376df557c28f13aa30e59e649248d0b171240600f0a268827c29142ab94a9831d58b556205294f79248a679079c22144d57672d47f8347c5952b90b5b67d3a949d289107c72c9f7bb9949f21511ab907f160342ed65a2cf918d5e62da45037ef64c6066845a0511474f40b594b1f52c2aba3b499ba0273c1815af731c1cd675721c541511a186e0919720691ab83087b4412c8017500b8590e39ce013a6610f311d7357635111ec33a8cd4503fd97640b71302afb34281a5bf5c748615999d176c8216971fbbc4604a069e81a97c87e074924ab4e70298db9112806c78d7ca6e007c1905b22de09bcb358cad2b19be8bc0902209141bc3a96419cd06942330f24e72c0cfd9a6c3b3f8a227d4a6b31661109b7ef9853efb07a40585239284c158e89ee5db03faa2bf2ea473bdbb8b00d805c72593120382bbb1c93f90448ce5243138824364728a0919042599579700a704b011891142da379852667716013b287dc2b05edb714f76878c053c619d64218b4609a02184f2011062291c597b0e420843035947f9c51888bba343cb673520a04b9a99e768a2fb1615bd74bb9e19cce0da3b62d62f3d601ecf86ca99c30f12b4cb3e8278b9444bce5bb6a5caa0952a5e5e74c55a6359c31a09d2f83089e11b349230493400ea98af72120710e557bf5b790b054dc3a165002b0e6dc713914cbe5d54a7e4aaa000642098511b2f86106452cabda6ba583252ad82a2b8460612877ff5fc669a0f64eee4a3a638528f1228a6e44a368a185abb98ed5239f234fff2e1f521ac9ca128b139d768024f421243fdc0c01a70"
+          },
+          {
+            "group": 29,
+            "len": 32,
+            "key_hex": "e04911d4287a2fd70542edde0256ab13db81bfa7f728218e35b686b501709f54"
+          }
+        ]
+      },
+      {
+        "type": 65037,
+        "type_hex": "0xfe0d",
+        "len": 250,
+        "ech": {
+          "ch_type": 0,
+          "kdf": 1,
+          "aead": 1,
+          "config_id": 152,
+          "enc_len": 32,
+          "payload_len": 208,
+          "inner_len_guess": 192
+        }
+      },
+      {
+        "type": 16,
+        "type_hex": "0x0010",
+        "len": 5,
+        "protocols": [
+          "h3"
+        ]
+      },
+      {
+        "type": 27,
+        "type_hex": "0x001b",
+        "len": 3,
+        "parse_error": "error: unpack requires a buffer of 2 bytes",
+        "data_hex": "020002"
+      },
+      {
+        "type": 17613,
+        "type_hex": "0x44cd",
+        "len": 5,
+        "protocols": [
+          "h3"
+        ]
+      },
+      {
+        "type": 45,
+        "type_hex": "0x002d",
+        "len": 2,
+        "modes": [
+          1
+        ]
+      },
+      {
+        "type": 43,
+        "type_hex": "0x002b",
+        "len": 3,
+        "versions": [
+          772
+        ]
+      },
+      {
+        "type": 0,
+        "type_hex": "0x0000",
+        "len": 23,
+        "server_name": "public.example.com",
+        "name_type": 0
+      },
+      {
+        "type": 51764,
+        "type_hex": "0xca34",
+        "len": 186,
+        "anchors": [
+          "82df130201",
+          "82df130206",
+          "82df13020d",
+          "82df13020e",
+          "82df13020f",
+          "82df130212",
+          "82df130213",
+          "82df130214",
+          "839a648c9b2d0107",
+          "839a648c9b2d0108",
+          "839a648c9b2d0109",
+          "839a648c9b2d010a",
+          "839a648c9b2d010b",
+          "839a648c9b2d010c",
+          "839a648c9b2d010d",
+          "839a648c9b2d0112",
+          "839a648c9b2d0113",
+          "d6790901",
+          "d6790904",
+          "d6790905",
+          "d6790906",
+          "d6790907",
+          "d6790908",
+          "d679090a",
+          "d679090b",
+          "d679090c",
+          "d679090d",
+          "d679090f"
+        ]
+      },
+      {
+        "type": 13,
+        "type_hex": "0x000d",
+        "len": 20,
+        "schemes": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          513
+        ]
+      },
+      {
+        "type": 57,
+        "type_hex": "0x0039",
+        "len": 83,
+        "transport_params": {
+          "order": [
+            1794696378116190142,
+            17,
+            1,
+            7,
+            12584,
+            8,
+            32,
+            4,
+            6,
+            15,
+            5,
+            9,
+            3
+          ],
+          "params": [
+            {
+              "id": 1794696378116190142,
+              "len": 3,
+              "name": "GREASE",
+              "value_hex": "7b5582"
+            },
+            {
+              "id": 17,
+              "len": 12,
+              "name": "version_information",
+              "chosen": 1,
+              "available": [
+                3930778154,
+                1
+              ]
+            },
+            {
+              "id": 1,
+              "len": 4,
+              "name": "max_idle_timeout",
+              "value": 30000
+            },
+            {
+              "id": 7,
+              "len": 4,
+              "name": "initial_max_stream_data_uni",
+              "value": 6291456
+            },
+            {
+              "id": 12584,
+              "len": 4,
+              "name": "google_connection_options",
+              "value_ascii": "ORIG",
+              "value_hex": "4f524947"
+            },
+            {
+              "id": 8,
+              "len": 2,
+              "name": "initial_max_streams_bidi",
+              "value": 100
+            },
+            {
+              "id": 32,
+              "len": 4,
+              "name": "max_datagram_frame_size",
+              "value": 65536
+            },
+            {
+              "id": 4,
+              "len": 4,
+              "name": "initial_max_data",
+              "value": 15728640
+            },
+            {
+              "id": 6,
+              "len": 4,
+              "name": "initial_max_stream_data_bidi_remote",
+              "value": 6291456
+            },
+            {
+              "id": 15,
+              "len": 0,
+              "name": "initial_source_connection_id",
+              "value_hex": ""
+            },
+            {
+              "id": 5,
+              "len": 4,
+              "name": "initial_max_stream_data_bidi_local",
+              "value": 6291456
+            },
+            {
+              "id": 9,
+              "len": 2,
+              "name": "initial_max_streams_uni",
+              "value": 103
+            },
+            {
+              "id": 3,
+              "len": 2,
+              "name": "max_udp_payload_size",
+              "value": 1472
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

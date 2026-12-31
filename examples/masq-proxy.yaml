@@ -1,0 +1,29 @@
+# Masquerade 反向代理 + 普通 HTTP/HTTPS 监听示例。详见 docs/masq.md。
+# 先执行：./target/release/hysteria-r cert --host localhost
+# 启动一个本地上游站点（示例）：python3 -m http.server 8080 --bind 127.0.0.1
+# 校验：./target/release/hysteria-r check --server -c examples/masq-proxy.yaml
+# 运行：./target/release/hysteria-r server -c examples/masq-proxy.yaml
+# 验证：curl -i http://127.0.0.1:18080/ 与 curl -ik https://localhost:18443/
+listen: 127.0.0.1:18443
+tls:
+  cert: server.crt
+  key: server.key
+  # 自签回环示例：允许 curl 直接访问 IP/无 SNI；生产按证书 SAN 使用默认 dns-san 或 strict
+  sniGuard: disable
+auth:
+  type: password
+  password: "replace-with-a-strong-password"
+speedTest: true
+masquerade:
+  type: proxy
+  proxy:
+    url: "http://127.0.0.1:8080"   # 真实站点地址；也支持 https://... 或 unix:///run/app.sock / 绝对路径
+    rewriteHost: true              # 把上游 Host 改为目标 host[:port]；false 保留客户端 Host
+    xForwarded: true               # 添加 X-Forwarded-For / -Host / -Proto
+    insecure: false                # 仅测试：跳过上游 HTTPS 证书校验
+  listenHTTP: 127.0.0.1:18080      # 普通 HTTP 站点；必须同时配置 listenHTTPS
+  listenHTTPS: 127.0.0.1:18443     # 普通 HTTPS 站点；使用与 QUIC 相同的证书（热更新/ACME 同步）
+  forceHTTPS: false                # true 时 listenHTTP 301 跳转到 listenHTTPS
+acl:
+  inline:
+    - direct(all)

@@ -2,6 +2,68 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。完整功能对照、限制与实测记录见[兼容性记录](docs/compatibility.md)。
 
+## [0.4.0] - 2027-01-01
+
+本版本在 v0.3.0 之上补齐 TUN、Realms、服务端 ECH、Mimic、ChromeParrot、BBR 三档与 Brutal 调优、表达式 ACL/出站/DNS/嗅探、masquerade 反向代理、SNI Guard/证书热更新、socket 选项、ACME DNS-01/ZeroSSL/EAB、服务端端口段与自动防火墙、TProxy 自动防火墙/UDP 双栈，以及更完整的 CLI、跨平台 CI 与发布工程。兼容性基准仍为官方 Hysteria [app/v2.14.1](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.1)。
+
+### 新增
+
+- **TUN 模式**：客户端 `tun` 段（`name`、`mtu`、`timeout`、`address`、`route`）创建虚拟网卡，用户态 TCP/UDP 协议栈接入 Hysteria，ICMP echo 本地回复；Linux 完整支持（`ip` 配置地址/MTU/策略路由表 2022 与优先级 9000/9001、冲突检测、遗留规则清理、退出清理），macOS 实验性（`ifconfig`/`route`，未在 CI 验证），Windows 仅 IPv4/手动路由。见 [docs/tun.md](docs/tun.md)。
+- **Realms**：客户端 `server` 与服务端 `listen` 支持 `realm://`（HTTPS）与 `realm+http://` rendezvous URI；实现 rendezvous 客户端/服务端运行时（注册、心跳、SSE 事件、connect、重注册）、STUN 发现、`HYRLMv1` 打洞、`lport`、`ipMode`（v4/v6/dual）、NAT-PMP/PCP/UPnP 端口映射（尽力而为）；Rust 双端与官方 v2.14.1 双向互通（含 Salamander）。见 [docs/realm.md](docs/realm.md)。
+- **服务端 ECH 终止**：`ech.keyPath` 加载 `ECH KEYS`，通过 vendored rustls 补丁在 QUIC/TLS 1.3 上解密 ClientHelloInner、写入接受确认、拒绝时返回 retry configs；支持多密钥/轮换；`hysteria-r ech` 生成与官方 `hysteria ech` 兼容的密钥文件；客户端 `tls.ech` 支持内联 base64/base64 文件/`ech.pem`，被拒时用 retry configs 自动重试一次；支持 ACME+ECH、ChromeParrot+ECH、官方客户端/服务端双向互通。见 [docs/ech.md](docs/ech.md)。
+- **Mimic 集成**：`mimic.{enabled,interface,xdpMode,path,extraArgs}`；按客户端/服务端地址生成过滤器，启动/等待/复用/停止外部 `mimic` 进程；仅 Linux；与端口跳跃、Realms、服务端端口范围互斥。见 [docs/mimic.md](docs/mimic.md)。
+- **ChromeParrot**：客户端默认启用 Chrome 形状的 QUIC 传输参数（30s idle、1472 payload、Chrome 窗口/流数、version_information、google_connection_options、GREASE 参数、随机顺序）、零长度 SCID、1250 字节 Initial、包号从 1 开始、CRYPTO chaos 保护，以及 Chrome ClientHello（密码套件/组/签名算法/key_share/ALPS/trust_anchors/compress_certificate/ECH 或 GREASE ECH）；`quic.disableChromeParrot: true` 回退普通 Quinn/rustls；与官方 v2.14.1 结构对齐并附 fixtures/对比工具。见 [docs/chrome-parrot.md](docs/chrome-parrot.md)。
+- **BBR 三档与 Brutal 调优**：`congestion.bbrProfile: standard`（默认）/`conservative`/`aggressive`，实现 profile 感知的 BBR 控制器（增益、startup RTT、overshoot 检测、ACK 聚合等）；固定速率控制器按包数采样 ACK rate（5×1s 槽、50 包最小样本、0.8 clamp）、无上限 cwnd（`2*bps*RTT/ackRate`，下限 10*MTU）、8192 字节 pacing 分块与令牌桶 pacer；`HYSTERIA_BBR_DEBUG`/`HYSTERIA_BRUTAL_DEBUG`；弱网基准数据见 [docs/bbr.md](docs/bbr.md)。
+- **表达式 ACL 与出站管线**：`acl.rules`/`acl.rulesFile`（表达式规则与 `legacy`/`legacyFile` 片段）、`let`/`in`/`..`/可选链/`?:`/管道、`domain`/`suffix`/`cidr`/`geoip`/`geosite`/`legacy` matcher、`hijack` IP 重写、编译期检查与带来源定位的错误；`outbounds` 支持 `direct`（auto/4/6/46/64、bindIPv4/bindIPv6/bindDevice/fastOpen）、`socks5`（CONNECT+UDP ASSOCIATE+认证）、`http`（HTTP/HTTPS CONNECT+Basic 认证+insecure）；`resolver` 支持 system/udp/tcp/tls/https；`sniff` 支持 HTTP Host、TLS SNI 与 QUIC Initial SNI；Geo 数据自动下载（Loyalsoldier 默认 URL，可用 `HYSTERIA_GEOIP_URL`/`HYSTERIA_GEOSITE_URL` 覆盖）、按 `acl.geoUpdateInterval` 定时刷新、离线 `check` 不下载。见 [docs/acl.md](docs/acl.md)、[docs/geoip.md](docs/geoip.md)。
+- **Masquerade 反向代理与 HTTP/HTTPS 监听**：`masquerade.type: proxy`（`url` 支持 HTTP/HTTPS/Unix socket、`rewriteHost`/`xForwarded`/`insecure`）、`listenHTTP`/`listenHTTPS`/`forceHTTPS`、`Alt-Svc`；HTTPS 监听复用静态热更新/ACME 证书与 SNI Guard。见 [docs/masq.md](docs/masq.md)。
+- **SNI Guard 与静态证书热更新**：`tls.sniGuard: dns-san`（默认，空值等价）/`strict`/`disable`（YAML 键为 camelCase）；按证书 SAN 校验 SNI（通配符/IP/IPv4-mapped）；静态 `tls.cert`/`tls.key` 按 mtime 热更新，重载失败保留旧证书；ACME 与 `masquerade.listenHTTPS` 共用 Guard/resolver。见 [docs/tls.md](docs/tls.md)。
+- **Socket 选项与认证**：`quic.sockopts.{bindInterface,fwmark,fdControlUnixSocket}`（Linux 客户端）、`quic.disableStatelessReset`（服务端，vendored quinn-proto endpoint 开关）、`auth.http.insecure`（跳过 HTTP 认证回调的 TLS 校验）、QUIC 窗口/流参数校验。见 [docs/network-options.md](docs/network-options.md)。
+- **ACME 增强**：新增 DNS-01（通配符 + apex）、ZeroSSL 自动/显式 EAB、自定义 CA 的 EAB、`acme.dns` 提供商（Cloudflare/DuckDNS/Gandi/GoDaddy/Namecheap/Njalla/Porkbun/Vultr，以及 `webhook`/`exec` 扩展）、传播检查与调优键、`acme.dir` 协作式文件锁（多进程共享缓存/订单）、同步首次签发（`server ready` 时证书已可用）、`HYSTERIA_ACME_DIR`、legacy `disableHTTP`/`disableTLSALPN`/`altHTTPPort`/`altTLSALPNPort`、`HYSTERIA_ACME_ISSUE_TIMEOUT` 等。实现切换为 `instant-acme`，兼容旧 `rustls-acme` 缓存。见 [docs/acme.md](docs/acme.md)。
+- **服务端端口段与自动防火墙**：`listen` 支持 `:20000-50000`、`[::]:20000-50000` 与逗号并集；绑定首个端口并自动安装 nftables（优先）或 iptables 重定向规则（通配绑定只匹配本地目的地址，覆盖 PREROUTING/OUTPUT，退出清理；`HYSTERIA_FIREWALL_BACKEND` 可强制后端）；官方服务端端口段双向互通。见 [docs/port-hopping.md](docs/port-hopping.md)。
+- **透明代理增强**：`tcpTProxy`/`udpTProxy`/`tcpRedirect` 支持 `autoFirewall: true`（通配监听、Linux、自动策略路由 fwmark 0x1/表 100、排除私有/特殊地址与服务端地址/端口、清理与回滚）；UDP TProxy `[::]:port` 改为双栈（IPv6-only + IPv4 socket）；与 Gecko/ECH/端口跳跃组合验证；`interop_netops` 覆盖官方 ECH/Gecko+端口段+透明代理。见 [docs/transparent.md](docs/transparent.md)。
+- **代理增强（超出上游）**：本地 HTTP 代理支持 HTTP/2（h2c prior knowledge）、HTTP/1.1 Upgrade（101 双向桥接，含提前数据）、HTTP/2 extended CONNECT（仅 `websocket` 映射为 HTTP/1.1 Upgrade）、h2 407 后连接复用、h2 多路复用；SOCKS5 BIND/FRAG 保持与上游一致的不支持/忽略。见 [README](README.md) 与 [docs/compatibility.md](docs/compatibility.md)。
+- **CLI**：新增 `ech`、`acl translate`、`acl test`、`check-update`、`ping [ADDRESS]`（TCP ping）、`speedtest --duration`（默认按时间 10 秒，`--data-size` 非零切按大小）、`cert --valid-for/--overwrite` 与示例 TLS 配置输出、`share --notext/--qr`、`client --qr`（deprecated）、`--log-level/--log-format`（`HYSTERIA_LOG_LEVEL`/`HYSTERIA_LOG_FORMAT`）与 `--disable-update-check`（`HYSTERIA_DISABLE_UPDATE_CHECK`）、配置搜索路径（`./config.yaml|yml`、`$HOME/.hysteria/`、`/etc/hysteria/`）。`ech`/`acl translate`/`acl test` 输出与官方逐字节一致（已测用例）；见 [README](README.md#命令)。
+- **CI/CD 与发布**：CI 新增 macOS arm64/x86_64 与 Windows x86_64 完整测试 + `scripts/runtime_smoke.py` 运行时冒烟、Linux musl 静态构建（x86_64/aarch64，校验无 `PT_INTERP`）、`scripts/test_release_tooling.py` 自测、Docker 源码镜像与 `Dockerfile.release` 布局校验；Release 构建 7 个归档（Linux glibc/musl x86_64+aarch64、macOS x86_64+aarch64、Windows x86_64）+ `SHA256SUMS`，校验通过后推送多架构镜像 `ghcr.io/kaecho/hysteria-r`（`linux/amd64`、`linux/arm64`，稳定版更新 `latest`）；Makefile 新增 `test-tooling`、`runtime-smoke`、`package-musl`、`release-local-musl`、`verify-all`。
+- **文档与示例**：重写 `README.md`；新增 [docs/tun.md](docs/tun.md)、[docs/realm.md](docs/realm.md)、[docs/acl.md](docs/acl.md)、[docs/masq.md](docs/masq.md)、[docs/chrome-parrot.md](docs/chrome-parrot.md)、[docs/mimic.md](docs/mimic.md)、[docs/bbr.md](docs/bbr.md)、[docs/tls.md](docs/tls.md)、[docs/network-options.md](docs/network-options.md)；更新 ECH/ACME/透明代理/端口跳跃/GeoIP/Gecko/兼容性/可行性文档；`examples/` 扩展至 24 个示例（TUN、Realms、ECH 服务端、Mimic、ChromeParrot、BBR、表达式 ACL、outbounds、masquerade、SNI Guard、服务端端口段、透明自动防火墙、ACME DNS-01 等）。
+
+### 变更
+
+- `Cargo.toml` 版本升至 `0.4.0`；新增依赖 `fs2`、`http-body`、`hickory-proto`、`instant-acme`、`qrcode`、`socket2`、`time`、`tun`、`netstack-smoltcp`、`x509-parser`，并为 `clap` 启用 `env`、`hyper-util` 启用 `server-auto`、`reqwest` 启用 `stream`/`http2`/`query`/`form`；`vendor/rustls` 增加服务端 ECH 与 Chrome ClientHello 补丁，`vendor/quinn-proto` 增加 ChromeParrot 传输参数/Initial 包与 `disableStatelessReset` 支持。
+- `tls.sniGuard` 键改为 camelCase 的 `sniGuard`，默认值从“关闭”改为上游一致的 `dns-san`；无 SNI 连接在 `dns-san`/`strict` 下被拒绝（上游回退本机 IP）；自签回环示例显式 `sniGuard: disable`。
+- 服务端 `listen` 不再接受主机名；支持端口范围/并集与 Realms URI；`mimic` 与端口范围/Realms 互斥。
+- UDP TProxy `[::]:port` 从 IPv6-only 改为双栈；TCP TProxy/TCP Redirect 保持双栈。
+- ACME 首次签发从异步改为在 `Server::bind` 内同步完成；实现从 `rustls-acme` 切换为 `instant-acme`，缓存布局兼容旧 `rustls-acme`。
+- `speedtest` 默认行为从固定 10 MiB 改为按时间 10 秒；`--data-size` 非零切按大小；`cert` 默认 host 改为系统主机名（失败回退 localhost）；`ping` 支持可选地址参数；`--qr` 从 `client` 移至 `share --qr`（`client --qr` 保留并提示 deprecated）。
+- `--log-level`/`--log-format` 全局生效（含 env 默认）；`server ready`/`client ready`/`TUN listening on ...` 保持裸 stderr 行。
+- 本地 HTTP 代理由 hyper HTTP/1 改为 `hyper-util` auto（HTTP/1.1 + h2c prior knowledge），CONNECT/普通转发/认证行为保持兼容。
+- CI Release 矩阵从 5 平台扩展为 7 目标（新增 Linux musl x86_64/aarch64），Linux glibc 基线保持 Ubuntu 24.04/glibc 2.39+；新增 GHCR 发布 job。
+
+### 修复
+
+- 官方客户端 `quic.disableChromeParrot: true` 时不声明 `max_datagram_frame_size` 导致 Rust 服务端 UDP 不可用的问题已修复：服务端按上游 `AssumePeerMaxDatagramFrameSize` 行为对未声明的对端假定 1200 字节上限；`interop_v04` 验证双向 TCP+UDP（默认与关闭 ChromeParrot）均通过。详见[兼容性记录](docs/compatibility.md)。
+- `auth.http.insecure` 与 `quic.disableStatelessReset` 从仅解析字段改为实际生效（前者跳过 HTTP 认证回调 TLS 校验，后者由服务端 endpoint 关闭 stateless reset）。
+- `acl translate`/`acl test` 与官方输出对齐（含 YAML scalar、IPv6 hijack、空输入、rulesFile/legacyFile、错误定位）；Geo 自动下载/刷新在 `check` 离线与 `server` 在线路径分离。
+- 透明代理 UDP 双栈、`autoFirewall` 规则回滚/清理、服务端端口段在 nftables/iptables 两种后端下的重定向与清理。
+- ACME 缓存复用、多进程共享订单/缓存锁、首次签发就绪时序（`server ready` 前证书已部署）与错误报告。
+- 静态证书热更新在写入无效私钥/证书时保留旧证书并可自动恢复；SNI Guard 与 ACME/masquerade HTTPS 监听共用。
+- 多项细节修复：`cert` 不覆盖已有文件、`ech` 拒绝覆盖（需 `--overwrite`）、`--config-id` 范围校验、日志 JSON 转义、QR 输出等。
+
+### 测试与验证
+
+- 全量测试 **528 passed + 37 ignored**（ignored = 库真实 Geo 数据 1、chrome_parrot 官方 4、interop 9、interop_netops 7、interop_v04 8、network 2、realm 官方 3、resolver 1、transparent helper 1、tun helper 1）；官方互通：interop 9/9、ech 11/11、interop_ech 4/4、chrome_parrot 官方 4/4、realm 官方 3/3、interop_netops 7/7、interop_v04 8/8；ACME Pebble 15 + 6、TUN 6 + 1、transparent 16 + 1、network 3 + 2。命令、矩阵与弱网数据详见[兼容性记录](docs/compatibility.md)。
+- 新增测试集：`tests/tun.rs`（TUN 6 + 1 helper）、`tests/realm.rs`（10 + 3 官方）、`tests/ech.rs`（11）、`tests/interop_ech.rs`（4）、`tests/chrome_parrot.rs`（5 + 4 官方）、`tests/interop_v04.rs`（8 ignored：SNI Guard/热更新/masquerade/ChromeParrot 模式/ACME+ECH/TUN+官方）、`tests/acl_expr.rs`（19）、`tests/outbound.rs`（16）、`tests/resolver.rs`（9）、`tests/sniff.rs`（8）、`tests/masq.rs`（1）、`tests/mimic.rs`（2）、`tests/acme_dns.rs`（6）、`tests/commands.rs`（13）、`tests/ech_cli.rs`（5）、`tests/acl_cli.rs`（6）、`tests/proxy.rs`（21）等；`tests/transparent.rs` 扩展至 16 + 1 helper，`tests/interop_netops.rs` 3 + 7 ignored。
+- 示例配置已用构建出的二进制逐个 `check`/`check --server` 验证；发布脚本自测与 Linux/musl 运行时冒烟通过（见 [README](README.md#cicd-与发布)）。
+
+### 已知限制与未实现
+
+- 代理：本地 HTTP 代理非 CONNECT `https://` 绝对 URI 不支持（需 CONNECT）；CONNECT 必须显式 `host:port`；HTTP/2 h2c/Upgrade/extended CONNECT 为超出上游的增强；SOCKS5 BIND/UDP 分片与上游一致地不支持/忽略；本地代理无 TLS/ALPN h2、无 HTTP/3；`masquerade.listenHTTPS` 仅 HTTP/1.1。
+- 平台：完整功能验证仅 Linux x86_64；macOS/Windows 运行时 CI 待 v0.4.0 验证；透明代理仅 Linux；TUN macOS 实验性/Windows 仅 IPv4 手动路由；Mimic 仅 Linux 且未做真实端到端验证。
+- Realms 仅 UDP 打洞、单对端、无中继回退，依赖外部 rendezvous/STUN，与端口跳跃/Mimic 互斥。
+- ECH 仅 QUIC 端点、密钥不热重载、HRR 未自动化、ECH+Gecko 未验证；SNI-less 在 dns-san/strict 下被拒绝；ACME 单证书、通配符仅 DNS-01、无静态兜底、不支持 namedotcom；ACME+ECH 等组合端到端覆盖见兼容性记录。
+- BBR/Brutal 非逐字节/逐包复现上游；短传输方差大；未重跑完整官方弱网对照与 10 Gbps 级测试。
+- CLI 与上游存在细微差异（`ping` 无地址输出 `RTT`、`speedtest` 默认按时间、`cert` 默认 host 与 humantime、`check-update` 用 GitHub API、`acl test` 拒绝 port 0/空 host、日志 ready 行不受格式影响等）。
+- GitHub Actions 的 macOS/Windows/musl 运行与 GHCR 首次发布尚未在 GitHub 实际执行；Linux glibc 产物要求 glibc 2.39+（旧发行版用 musl 静态产物）。
+
 ## [0.3.0] - 2026-12-31
 
 本版本在 v0.2.0 的双端核心之上，补齐端口跳跃、Gecko 混淆、客户端 ECH、ACME 自动证书、Linux 透明代理与 GeoIP/GeoSite ACL，并加入完整 CI/CD 与跨平台发布流程。兼容性基准仍为官方 Hysteria [app/v2.14.1](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.1)。
@@ -14,7 +76,7 @@
 - **ACME 自动证书**：服务端新增 `acme` 配置，支持 HTTP-01 与 TLS-ALPN-01、Let's Encrypt / staging / 自定义 ACME directory、`dir` 缓存复用、`listenHost`、`http.altPort`/`tls.altPort`、`caFile`/`insecure`（私有 Pebble）。通过动态 resolver 交给 QUIC，后台自动续期；`check --server` 只做纯配置校验。已用 Pebble 端到端验证（含缓存复用）。不支持 DNS-01/通配符/ZeroSSL(EAB)。见 [docs/acme.md](docs/acme.md)。
 - **Linux 透明代理**：新增 `tcpTProxy`、`udpTProxy`、`tcpRedirect` 入口，接入 `client` 运行流程。TCP TProxy 使用 `IP_TRANSPARENT` 与 `local_addr()`；UDP TProxy 使用 `IP_RECVORIGDSTADDR` 并按 `(源, 目标)` 建立会话与回包 socket；TCP Redirect 使用 `SO_ORIGINAL_DST`/`IP6T_SO_ORIGINAL_DST`。`[::]:port` 对 TCP 双栈、对 UDP TProxy 为 IPv6-only；TCP 最多 128 并发流、UDP 最多 128 会话、UDP 单包上限 4096 字节。见 [docs/transparent.md](docs/transparent.md)。
 - **ACL GeoIP / GeoSite**：`acl.geoip`、`acl.geosite` 加载 v2fly `geoip.dat`/`geosite.dat`（protobuf）；legacy 规则新增 `geoip:<code>`、`geosite:<name>[@attr...]`，支持协议/端口组合与多属性 AND；实现 `inverse_match`、IPv4-mapped 归一化、`Full`/`RootDomain`/`Plain`/`Regex` 匹配；`geoip:private` 在无数据库或数据库缺 `PRIVATE` 时回退内置私有网段。数据文件缺失/为空/损坏、未知代码/站点、非法正则均在启动/`check` 时报清晰错误。见 [docs/geoip.md](docs/geoip.md)。
-- **弱网 / Brutal 调优**：固定速率控制器移除 256 MiB cwnd 上限、将应用层 pacing 分块固定为 8192 字节、`pacing_rate` 指标反映丢包补偿后的线速；`Pacer::reserve` 拆分为可测试的 `Clock::reserve_at`（行为不变）；新增 6 个单元测试。`tests/network.rs` 增加 `NET_RTTS`/`NET_LOSSES`/`NET_LEN`/`NET_REPEATS`/`NET_BW`/`NET_VERBOSE` 与 server 端上传口径、wire/pkt/drop 统计；新增 `scripts/bench_weak_network.py` 用于 Rust/官方对照。实测 1 MB@250 ms/5% Rust 下载约 6.5 Mbps（官方约 6.47），4 MB 稳态约 7.3/7.1 Mbps（官方 7.50/6.96）；短传输主要受尾部丢包/PTO 影响，默认 8 Mbps 行为与基线一致。数据见[兼容性记录](docs/compatibility.md#本地弱网实验)。
+- **弱网 / Brutal 调优**：固定速率控制器移除 256 MiB cwnd 上限、将应用层 pacing 分块固定为 8192 字节、`pacing_rate` 指标反映丢包补偿后的线速；`Pacer::reserve` 拆分为可测试的 `Clock::reserve_at`（行为不变）；新增 6 个单元测试。`tests/network.rs` 增加 `NET_RTTS`/`NET_LOSSES`/`NET_LEN`/`NET_REPEATS`/`NET_BW`/`NET_VERBOSE` 与 server 端上传口径、wire/pkt/drop 统计；新增 `scripts/bench_weak_network.py` 用于 Rust/官方对照。实测 1 MB@250 ms/5% Rust 下载约 6.5 Mbps（官方约 6.47），4 MB 稳态约 7.3/7.1 Mbps（官方 7.50/6.96）；短传输主要受尾部丢包/PTO 影响，默认 8 Mbps 行为与基线一致。数据见[兼容性记录](docs/compatibility.md#本地弱网基准)。
 - **CI/CD 与发布**：新增 `.github/workflows/ci.yml`（fmt、clippy `-D warnings`、release 测试、Docker 构建与冒烟）、`.github/workflows/release.yml`（推送 `v*` tag 或手动触发，校验 tag 与 `Cargo.toml`/`Cargo.lock` 一致，5 平台构建、`SHA256SUMS`、发布 latest release、预发布不替换 latest）、`Dockerfile`、`.dockerignore`、`Makefile`、`scripts/`（打包、校验、发布元数据、弱网基准）与 `.github/dependabot.yml`。
 - **文档与示例**：重写 `README.md`，新增 [docs/port-hopping.md](docs/port-hopping.md)、[docs/gecko.md](docs/gecko.md)、[docs/ech.md](docs/ech.md)、[docs/transparent.md](docs/transparent.md)、[docs/geoip.md](docs/geoip.md)、[docs/acme.md](docs/acme.md) 与本文件；更新 [docs/compatibility.md](docs/compatibility.md)、[docs/feasibility.md](docs/feasibility.md)；`examples/` 新增端口跳跃、Gecko（客户端/服务端）、ECH、TProxy、Redirect、GeoIP、ACME 示例。
 - **测试**：新增 `tests/features.rs`（Gecko、端口跳跃）、`tests/acl_geo.rs`（GeoIP/GeoSite）、`tests/transparent.rs`（IPv4/IPv6 TProxy 与 Redirect，私有 netns 自动 skip）、`tests/acme.rs`（配置校验 + 可选 Pebble 端到端）、`tests/interop.rs`（官方 v2.14.1 互通，`#[ignore]`）；`src/geo.rs`、`src/hop.rs`、`src/transparent.rs`、`src/acme.rs` 等新增单元测试。
@@ -41,7 +103,7 @@
 - 官方 v2.14.1 互通：默认 QUIC 双向、Salamander 双向、Gecko 双向、端口跳跃双向、Rust 客户端 → 官方 ECH 服务端，共 9 个 `tests/interop.rs` 用例全部通过；另手工验证 Rust 客户端 Gecko + 端口跳跃 → 官方服务端。
 - 透明代理：`tests/transparent.rs` 6 个端到端用例（IPv4/IPv6）通过；无 netns/权限时自动 skip。
 - ACME：`tests/acme.rs` 11 个用例通过（8 个配置校验 + 3 个 Pebble 端到端：HTTP-01、TLS-ALPN-01、缓存复用）。
-- 弱网实验：Rust 双端与官方双端对照、交叉互通与自适应模式数据见[兼容性记录](docs/compatibility.md#本地弱网实验)。
+- 弱网实验：Rust 双端与官方双端对照、交叉互通与自适应模式数据见[兼容性记录](docs/compatibility.md#本地弱网基准)。
 
 ### 已知限制与未实现
 

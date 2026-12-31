@@ -23,6 +23,10 @@ pub(super) async fn handle(mut socket: TcpStream, client: &Client, cfg: &Proxy) 
     })
     .await??;
 
+    // Hysteria's protocol only carries outbound TCP streams and UDP
+    // associations. BIND (command 2) has no equivalent and, like upstream
+    // Hysteria v2.14.1, is answered with "command not supported" (7); we never
+    // pretend to accept an inbound listener.
     match command {
         1 if port != 0 => {
             let target = format!("{host}:{port}");
@@ -168,7 +172,9 @@ async fn unpack(expected: SocketAddr, peer: SocketAddr, packet: &[u8]) -> Option
     if expected.ip() != peer.ip() || (expected.port() != 0 && expected.port() != peer.port()) {
         return None;
     }
-    // RSV must be zero. This relay doesn't implement SOCKS-level fragmentation.
+    // RFC 1928 requires RSV to be zero. Fragmented datagrams (FRAG != 0) are
+    // dropped without reassembly, matching upstream Hysteria v2.14.1, which
+    // explicitly ignores any datagram with `Frag != 0`.
     let mut data = packet.strip_prefix(&[0, 0, 0])?;
     let (host, port) = address(&mut data).await.ok()?;
     if port == 0 || data.is_empty() {

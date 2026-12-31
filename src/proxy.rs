@@ -13,9 +13,11 @@ mod web;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 256;
 
-/// Run SOCKS5, HTTP/1, or both on an already bound listener.
-/// When both are enabled the first byte selects the protocol. Each one
-/// uses its own credentials. The listener determines the local address.
+/// Run SOCKS5, HTTP (HTTP/1.1 or HTTP/2 h2c), or both on an already bound
+/// listener. When both are enabled the first byte selects SOCKS5 (`0x05`)
+/// versus HTTP; HTTP/1.1 and HTTP/2 prior knowledge are detected by hyper's
+/// auto builder. Each protocol uses its own credentials. The listener
+/// determines the local address.
 pub async fn serve(
     listener: TcpListener,
     client: Client,

@@ -1,216 +1,255 @@
-# Hysteria-R 0.3.0 兼容性与测试记录
+# Hysteria-R 0.4.0 兼容性与测试记录
 
-验证日期为 2026-12-31，环境为 Linux x86_64、Rust 1.101.0。对照版本固定为 [Hysteria app/v2.14.1](https://github.com/HyNetworks/hysteria/tree/9e099131c474a699d2c310bab676d0d717c497f0)。本文记录这次实际交付的范围、实测结果与限制；初版调查和长期预算见[可行性报告](feasibility.md)，各功能用法见 [README](../README.md) 与对应专题文档。
+验证日期为 2027-01-01，环境为 Linux x86_64（7.3.11）、Rust 1.101.0。对照版本固定为 [Hysteria app/v2.14.1](https://github.com/HyNetworks/hysteria/tree/9e099131c474a699d2c310bab676d0d717c497f0)。本文记录 v0.4.0 实际交付范围、实测结果、与上游的差异和限制；初版调查与长期预算见[可行性报告](feasibility.md)，各功能用法见 [README](../README.md) 与专题文档。
 
 ## 支持范围
 
-| 模块 | 已实现 | 限制 |
+| 模块 | 已实现 | 限制/差异 |
 | --- | --- | --- |
-| [客户端库](../src/client.rs) | 单连接复用、延迟连接、Fast Open、按需重连、TCP 半关闭 | 断线不重放已发请求，原有流需要应用重新建立 |
-| [服务端](../src/server.rs) | TLS 1.3、HTTP/3 认证、密码、多用户、HTTP 回调和外部命令、可选 ACME | 管理凭据和证书仍由操作者维护；ACME 不支持 DNS-01/通配符/ZeroSSL(EAB) |
-| [HTTP/3 分派](../src/mux.rs) | 认证后普通站点请求和代理流可交替运行，支持字符串与文件响应 | 文件上限 8 MiB，未实现反向代理，认证前有 10 秒初始化和认证期限 |
-| [TLS](../src/transport.rs) | SNI、自定义 CA、证书 SHA-256 指纹、客户端证书、mTLS、客户端 ECH、ACME 动态证书 | 服务端 ECH、SNI Guard、静态证书热更新未实现；ECH 客户端不会自动使用 retry config |
-| [本地代理](../src/proxy.rs) | SOCKS5 CONNECT、UDP ASSOCIATE、用户名密码、HTTP/1 转发、CONNECT、逐请求 Basic 认证、共端口 | 不支持 SOCKS BIND、SOCKS 层分片、HTTP Upgrade 和 HTTP/2 入站 |
-| [透明代理](../src/transparent.rs) | Linux `tcpTProxy`、`udpTProxy`、`tcpRedirect`；IPv4 与 IPv6；私有 netns 端到端测试 | 仅 Linux；不自动配置防火墙/策略路由；不实现 TUN；UDP TProxy `[::]` 仅 IPv6；TCP 128 并发流、UDP 128 会话、UDP 单包上限 4096 字节 |
-| [UDP](../src/udp.rs) | 多监听器、多目标、按会话分发、分片重组、过期回收 | 只接收已访问地址的响应，发送时封装后不超过 4096 字节，丢弃空报文 |
-| [出站与 ACL](../src/policy.rs) / [Geo](../src/geo.rs) | 系统 DNS、IPv4/IPv6、直连、拒绝、IP 重定向、域名与 CIDR、`geoip:`/`geosite:`、`@attr` 过滤、`geoip:private` 回退 | 尚无表达式 ACL、出站列表、自定义 DNS、协议嗅探；Geo 数据不自动下载；`geoip:`/`geosite:` 与重写互斥 |
-| [带宽](../src/bandwidth.rs) | BBR、NewReno、上下行协商、按连接共享的发送节奏、丢包补偿、固定速率；移除 256 MiB cwnd 上限、8192 字节 pacing 分块 | 未逐字节复现官方 Brutal 的包级调度和定制 BBR 三档参数；1 MB 短传输受尾部丢包/PTO 方差影响 |
-| [传输](../src/obfs.rs) / [端口跳跃](../src/hop.rs) | 标准 QUIC、Salamander、Gecko、客户端端口跳跃（范围/并集、固定/随机间隔）；已验证 Rust 客户端 Gecko+端口跳跃 → 官方服务端 | 服务端不内置端口范围/自动防火墙；Realms、Mimic、ChromeParrot 未实现；官方客户端 Gecko+端口跳跃组合未纳入自动化 |
-| [ACME](../src/acme.rs) | HTTP-01、TLS-ALPN-01、Let's Encrypt/staging/自定义 directory、`dir` 缓存、`listenHost`、`altPort`、`caFile`/`insecure` | 不支持 DNS-01、通配符、ZeroSSL(EAB)；与静态 `tls.cert`/`tls.key` 互斥；单证书 |
-| [管理 API](../src/stats.rs) | 在线数、累计流量、读后清零、断开用户连接、`GET /` | 强制设置管理密钥，暂缺 `/dump/streams`；明文 HTTP |
-| [CLI](../src/main.rs) | YAML/JSON、分享链接（含 `ech`）、配置校验、固定数据量测速、RTT、生成证书 | 尚未覆盖上游 `ech`/`acl`/`qr` 等子命令；配置字段区分大小写 |
-| 系统与发布 | Linux 透明代理、GitHub Actions CI、5 平台 release、`SHA256SUMS`、Dockerfile、Makefile、发布脚本 | TUN、FD 控制、平台防火墙管理、Windows/macOS 运行时验证未完成；Linux 发布包要求 glibc 2.39+ |
+| [客户端库](../src/client.rs) | 单连接复用、延迟连接、Fast Open、按需重连、TCP 半关闭、Realm 会话、Mimic 启动、ECH retry configs | 断线不重放已发请求，原有流需应用重建 |
+| [服务端](../src/server.rs) | TLS 1.3、HTTP/3 认证、密码/多用户/HTTP/回调/命令认证、端口范围与自动防火墙、Realms、Mimic、masquerade HTTP/HTTPS 监听、管理 API、测速 | 认证前 10s 期限；管理 API 明文；无每用户带宽配额 |
+| [TLS/证书](../src/transport.rs) / [certloader](../src/certloader.rs) | 静态证书热更新、mTLS、SNI Guard（`dns-san` 默认/`strict`/`disable`）、服务端 ECH、ACME 动态证书 | 无 SNI 连接在 dns-san/strict 下被拒绝（上游回退本机 IP）；ECH 仅 QUIC 端点；`masquerade.listenHTTPS` 不启用 ECH |
+| [ECH](../src/ech.rs) | 客户端与服务端 ECH、`ech` 生成命令、retry configs 自动重试一次、多密钥/轮换、官方密钥兼容、ACME+ECH、ChromeParrot+ECH | 密钥不热重载（轮换需合并并重启）；HRR 未自动化覆盖；ECH+Gecko 未验证 |
+| [TUN](../src/tun.rs) | Linux 完整（虚拟网卡、用户态 TCP/UDP、ICMP echo、策略路由表 2022、冲突/清理、端到端测试）；macOS 实验性；Windows 仅 IPv4/手动路由 | 不重组 IP 分片；UDP >4096 丢弃；最多 256 TCP 流/128 UDP 会话；仅客户端；macOS/Windows 未在 CI 验证 |
+| [Realms](../src/realm.rs) | `realm://`/`realm+http://`、rendezvous 注册/心跳/SSE/connect、STUN、`HYRLMv1` 打洞、`lport`、`ipMode`、NAT-PMP/PCP/UPnP 端口映射、重注册 | 仅 UDP 打洞、单对端、无中继回退；依赖外部 rendezvous/STUN；不支持端口跳跃/Mimic；NAT 不兼容时失败 |
+| [Mimic](../src/mimic.rs) | 外部 `mimic` 子进程启动/就绪/复用/停止、过滤器推导、stderr 转发、失败回滚 | 仅 Linux；依赖外部二进制与 eBPF/权限；未做真实 Mimic 端到端验证；与端口跳跃/Realms/服务端端口范围互斥 |
+| [ChromeParrot](../src/chrome.rs) | 客户端默认启用 Chrome QUIC 传输参数/Initial 包/ClientHello 指纹；`disableChromeParrot` 回退；fixtures 与结构对比工具；官方双向互通 | 仅客户端握手；会话恢复/early data 禁用；随机值不逐字节一致；不跟随未来 Chrome 变化 |
+| [本地代理](../src/proxy.rs) | SOCKS5 CONNECT/UDP ASSOCIATE、HTTP/1.1 转发/CONNECT/Upgrade、HTTP/2 h2c prior knowledge、h2 extended CONNECT（websocket）、逐请求 Basic 认证、共端口 | 非 CONNECT `https://` 绝对 URI 不支持（需 CONNECT）；CONNECT 必须显式端口；HTTP/2/Upgrade 为超出上游的增强；SOCKS5 BIND/UDP 分片与上游一致地不支持/忽略；本地代理无 TLS/ALPN h2/HTTP/3 |
+| [透明代理](../src/transparent.rs) / [firewall](../src/firewall.rs) | `tcpTProxy`/`udpTProxy`/`tcpRedirect`、`autoFirewall`、UDP TProxy `[::]` 双栈、策略路由/规则清理、netns 端到端与组合测试 | 仅 Linux；`autoFirewall` 要求通配监听与 root/CAP_NET_ADMIN；与 Realms 互斥；UDP 单包 4096 字节；不代理 ICMP |
+| [端口跳跃/服务端端口段](../src/hop.rs) | 客户端范围/并集/固定或随机间隔；服务端 `listen` 端口范围/并集 + nftables/iptables 自动重定向与清理 | 客户端初始端口固定为首个；服务端自动防火墙仅 Linux；云安全组需另行放行 |
+| [ACL/出站/DNS/嗅探](../src/policy.rs) / [outbound](../src/outbound.rs) / [resolver](../src/resolver.rs) / [sniff](../src/sniff.rs) | 表达式与 legacy ACL、`hijack`、`direct`/`socks5`/`http` outbounds、system/udp/tcp/tls/https resolver（DoH 协商 h2）、HTTP/TLS/QUIC 嗅探、Geo 自动下载/刷新 | 表达式为 expr-lang 子集（无闭包/`if`/时间函数）；GeoSite 仅匹配域名；Geo 自动下载依赖 jsdelivr；显式路径不更新；`acl test` 不模拟嗅探 |
+| [Masquerade](../src/masq.rs) | `404`/`string`/`file`/`proxy` 反向代理（HTTP/HTTPS/Unix socket、`rewriteHost`/`xForwarded`/`insecure`）、`listenHTTP`/`listenHTTPS`/`forceHTTPS`、`Alt-Svc` | 普通监听仅 HTTP/1.1；请求体/文件上限 8 MiB；不跟随重定向；HTTPS 监听不启用 ECH；与 ACME TLS-ALPN 可能争用 443 |
+| [ACME](../src/acme.rs) / [dns_provider](../src/dns_provider.rs) | HTTP-01/TLS-ALPN-01/DNS-01、通配符、LE/staging/ZeroSSL/自定义 directory、EAB、8 个 DNS 提供商 + webhook/exec、传播检查、缓存锁/多进程共享、同步首签、legacy 字段、`HYSTERIA_ACME_DIR` | 单证书；通配符仅 DNS-01；无静态兜底；namedotcom 移除；首次签发启动时等待（默认≤120s）；ACME+ECH 端到端见下 |
+| [带宽/拥塞](../src/bbr.rs) / [bandwidth](../src/bandwidth.rs) | BBR 三档（standard/conservative/aggressive）、固定速率 Brutal 兼容（按包 ACK 采样、无上限 cwnd、令牌桶 pacer、8192 分块）、`disableLossCompensation`、`ignoreClientBandwidth` | 非逐包/逐字节复现 Go BBR/Brutal；短传输 250ms/5% 方差大；未重跑完整官方弱网矩阵与 10 Gbps 级 |
+| [管理 API](../src/stats.rs) | 在线数、累计流量、读后清零、断开用户连接、`GET /` | 强制独立密钥；明文 HTTP；缺少 `/dump/streams` |
+| [CLI](../src/main.rs) | `client/server/check/share/ping/speedtest/cert/ech/acl/check-update/version`；QR、`--log-level/--log-format`（env 默认）、配置搜索路径、`ping [ADDRESS]`、`speedtest --duration`、`cert --valid-for/--overwrite`、`ech --aead` 可重复 | 与上游细微差异见[已知差异](#已知差异与限制)（`acl test` 拒绝 port 0/空 host、`check-update` 用 GitHub API、`cert` 默认 host/humantime、`speedtest` 默认按时间、日志 ready 行不受格式影响等） |
+| 系统与发布 | CI：Linux/macOS/Windows 运行时测试+冒烟、musl 静态构建、发布工具自测、Docker；Release：7 归档 + `SHA256SUMS` + GHCR 多架构；`Dockerfile`/`Dockerfile.release`/Makefile/scripts | GitHub 上的 macOS/Windows/musl CI 与 GHCR 首次推送待 v0.4.0 验证；glibc 产物要求 2.39+ |
 
 ## 配置要点
 
-- 先用 [server.yaml](../examples/server.yaml) 和 [client.yaml](../examples/client.yaml) 验证。配置文件支持的字段由 [config.rs](../src/config.rs) 定义，未知字段会导致启动失败。原版完整配置应先通过 `check`。
-- 客户端可填 `server: example.org:443`、`hy2://`、`hysteria2://` 分享 URI，或端口段/并集（`host:20000-50000`、`host:443,8443,9000-9100`）。支持 `sni`、`pinSHA256`、`insecure`、`obfs`、`obfs-password`、`ech`。分享 URI 包含敏感信息。默认验证证书链和服务器名称，`tls.insecure: true` 会跳过这两项，已配置的指纹仍会检查。
-- 认证支持 `auth.type` 为 `password`、`userpass`、`http` 和 `command`。多用户凭据采用 `用户名:密码`，用户名忽略大小写。HTTP 回调向 `auth.http.url` 发送包含 `addr`、`auth`、`tx` 的 JSON，期望 HTTP 200 和 `{"ok":true,"id":"alice"}`。命令认证直接启动配置的程序，按顺序传入地址、凭据、速率。命令行参数可能被本机其他进程看到。
-- 服务端可选 `acl.inline` 字符串数组或 `acl.file`，按顺序匹配首条规则。支持 `direct`、`default`、`reject`，地址可以是 IP、CIDR、域名、通配符、`suffix:example.org`、`all`、`geoip:<code>`、`geosite:<name>[@attr]`。可选协议和端口，如 `tcp/80-90`、`udp/53`。第三个参数可为直连目标重写 IP（仅非 geo 的 `direct`/`default`）。未命中默认直连，白名单需用 `reject(all)` 收尾。GeoIP/GeoSite 数据文件由 `acl.geoip`、`acl.geosite` 指定，见 [geoip.md](geoip.md)。
-- 客户端和服务端均可配置 `bandwidth.up`、`bandwidth.down`。整数表示字节每秒，`10 Mbps` 等字符串表示比特每秒。非零速率最低 65536 字节每秒。服务端 `ignoreClientBandwidth: true` 可切换至自动控制。设置 `bandwidth.disableLossCompensation: true` 可关闭窗口补偿。
-- 两端的 `obfs.type` 设为 `salamander` 时还需配置相同的 `obfs.salamander.password`，至少 4 字节。设为 `gecko` 时配置 `obfs.gecko.password`（至少 4 字节）及可选 `minPacketSize`/`maxPacketSize`（默认 512/1200，≤2048），见 [gecko.md](gecko.md)。此层不承担 TLS 身份验证。
-- 端口跳跃通过 `server` 多端口地址和 `transport.udp.hopInterval` 或 `minHopInterval`+`maxHopInterval`（5s–3600s）配置；服务端需用 iptables/nftables 将端口段重定向到监听端口，见 [port-hopping.md](port-hopping.md)。
-- 客户端 ECH 通过 `tls.ech` 配置，支持内联 base64、base64 文件与官方 `ech.pem`（`ECH CONFIGS` 块）；Rust 服务端不支持 ECH 终止，见 [ech.md](ech.md)。
-- 服务端 ACME 通过 `acme` 配置；启用时 `tls.cert`/`tls.key` 必须留空，`check --server` 只做纯配置校验；见 [acme.md](acme.md)。
-- 透明代理通过 `tcpTProxy`、`udpTProxy`、`tcpRedirect` 配置，独立监听；`:port` 仅 IPv4，`[::]:port` 对 TCP 双栈、对 UDP TProxy 仅 IPv6；见 [transparent.md](transparent.md)。
-- 启用管理 API 时配置 `trafficStats.listen` 与独立的 `trafficStats.secret`。通过 HTTP `Authorization` 头直接提供密钥。支持 `GET /online`、`GET /traffic`、`GET /traffic?clear=1`、`POST /kick`、`GET /`。踢出请求体为用户 ID 的 JSON 数组。管理端口使用明文 HTTP，建议仅在受控本地网络访问。即使绑定回环地址也需要认证。
-- 每个服务端进程最多同时处理 64 个 QUIC 连接，每连接最多处理 128 个并行代理流及 128 个 UDP 会话。每个本地代理监听器同时处理最多 256 个连接。UDP 会话默认 60 秒失效，分片有效期 5 秒。单独的 `maxIncomingStreams` 可以调节 QUIC 流上限，应用层任务数上限保持不变。
+- 先用 [server.yaml](../examples/server.yaml) 与 [client.yaml](../examples/client.yaml) 验证。字段由 [config.rs](../src/config.rs) 定义，严格区分大小写、未知字段报错；完整字段与示例见 [README](../README.md#配置要点) 与各专题文档。
+- 客户端 `server` 支持 `host[:port]`、端口段/并集、`hy2://`/`hysteria2://` 分享 URI 与 `realm://`/`realm+http://`；默认 SNI 取主机名（Realms 取 rendezvous 主机名）。
+- 服务端 `listen` 支持单地址、端口段/并集（Linux 自动防火墙）与 realm URI；主机名会被拒绝。
+- `tls.sniGuard` 为 camelCase，默认 `dns-san`（空值等价）；`disable`/`strict` 显式；自签回环示例显式 `sniGuard: disable`。
+- 认证：`password`、`userpass`、`http`（`url`/`insecure`；8s 超时）、`command`；详见 [network-options.md](network-options.md)。
+- 客户端与服务端均可配置 `bandwidth.up/down`（整数字节/秒或 `10 Mbps` 字符串，非零最低 65536 B/s）；`ignoreClientBandwidth: true` 切换自适应；`congestion.bbrProfile` 仅在 `bbr` 下生效。
+- `obfs.type` 为 `salamander`/`gecko`/`plain`；Gecko 密码≥4 字节、`minPacketSize≤maxPacketSize≤2048`（默认 512/1200）。
+- `transport.udp` 跳跃间隔 5s–3600s；多端口未配置时默认 30s；Realms 下禁止端口跳跃。
+- 客户端 ECH：`tls.ech` 支持内联 base64、base64 文件、`ech.pem`（`ECH CONFIGS`）；服务端 `ech.keyPath` 读取 `ECH KEYS`（可含多密钥）；`check` 校验 ECHConfigList/密钥结构。
+- ACME：`acme.domains` 必填；`type` 省略/空值为 legacy 模式（HTTP-01+TLS-ALPN-01 同时启用，可 `disableHTTP`/`disableTLSALPN`），显式 `type: http`/`tls`/`dns` 选择单一挑战；`dir` 未设置时读 `HYSTERIA_ACME_DIR`，默认 `acme`；`ca` 支持 `letsencrypt`/`staging`/`zerossl`/URL。
+- `quic.sockopts` 仅 Linux 客户端；服务端配置会报错；`quic.disableStatelessReset` 仅服务端生效；`auth.http.insecure` 已生效。
+- 管理 API 需 `trafficStats.listen` + 独立非空 `trafficStats.secret`；通过 `Authorization` 头直接提供密钥；明文 HTTP，建议仅本地/受控网络访问。
+- 连接/会话上限：服务端 64 QUIC 连接、每连接 128 代理流/128 UDP 会话、每本地代理监听器 256 TCP 连接；UDP 数据报 ≤4096 字节；UDP 会话默认 60s；认证前 10s；详见 [network-options.md](network-options.md#连接与会话上限)。
+- 相对路径按进程工作目录解析；`check --server` 不绑定端口、不联网、不安装防火墙；`server` 启动时会 `warm_geo`（可能自动下载 Geo 数据）、同步完成 ACME 首签（若启用）、安装端口段/autoFirewall 规则（若启用）。
 
 ## 验证记录
 
-依赖缓存后，使用 Rust 1.101.0 构建并运行测试。`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --release --locked` 通过；`tests/interop.rs` 在提供官方 v2.14.1 二进制时 9/9 通过；`tests/acme.rs` 在提供 Pebble 时 11/11 通过。本次实测环境为 Linux 7.3.11 x86_64（非 root）、iptables v1.8.13（nf_tables 后端）、`unshare -Urn` 可用、Pebble 位于 `/tmp/gobin/pebble`、官方二进制位于 `/tmp/hysteria-official`。
+依赖缓存后，使用 Rust 1.101.0 构建并运行测试。`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --release --locked` 通过（最终全量数字见下）。实测环境：Linux 7.3.11 x86_64（非 root）、iptables v1.8.13（nf_tables 后端）、`nft`、`unshare -Urn` 可用、`/dev/net/tun` 与 veth 可用、Pebble 位于 `/tmp/gobin/pebble`、官方二进制位于 `/tmp/hysteria-official`（`version` 显示 `Unknown`，按来源视为 v2.14.1）。
 
 ### 测试分类与数量
 
-共 **138** 个测试：最新一次 `cargo test --release --locked` 为 **126 passed + 12 ignored**（ignored = 官方互通 9、弱网实验 1、透明代理 netns 辅助函数 1、Geo 真实数据测试 1）。部分测试按环境自动跳过：透明代理端到端需要非特权 user+netns 与 netfilter 目标；ACME 的 3 个 Pebble 用例需要 `PEBBLE_BIN`、`/tmp/gobin/pebble` 或 `go env GOPATH` 下的 Pebble test 目录；Geo 真实数据测试为 `#[ignore]`，需 `/tmp/hysteria-upstream` 下的数据文件。
+> 说明：以下为 v0.4.0 冻结后的最终全量运行分项统计（`cargo test --release --locked`，环境含官方二进制与 Pebble）。
 
 | 测试集 | 数量 | 覆盖内容 |
 | --- | ---: | --- |
-| 库单元测试（[src/](../src/)） | 70（69 执行 + 1 ignored） | 帧、地址、认证、路径限制、ACL/Geo、UDP 分片、聚合接收、速率与 pacer、端口跳跃、Gecko 帧/重组、代理协议、透明代理 sockaddr/cmsg、ACME 配置校验；1 个真实数据测试（`#[ignore]`，需 `/tmp/hysteria-upstream`） |
-| [acl_geo.rs](../tests/acl_geo.rs) | 10 | GeoIP/GeoSite 数据解析、IPv4-mapped、协议/端口、`@attr`、`inverse_match`、`geoip:private` 回退、缺失/损坏/空数据与非法规则、rewrite 互斥、`check --server` |
-| [acme.rs](../tests/acme.rs) | 11 | ACME 字段/互斥/`check` 纯校验（8 个）；Pebble HTTP-01（always-valid、真实校验+缓存复用）与 TLS-ALPN-01（3 个，无 Pebble 自动跳过） |
-| [commands.rs](../tests/commands.rs) | 3 | 证书不覆盖、分享链接、示例配置校验 |
+| 库单元测试（[src/](../src/)） | 320 + 1 ignored | 帧/地址/认证/路径限制、ACL/表达式/Geo、UDP 分片、聚合接收、速率与 pacer、BBR、端口跳跃、Gecko、代理（含 HTTP/2/Upgrade）、透明代理 sockaddr/cmsg、防火墙规则生成、ACME 配置/缓存锁/续期、TLS certloader/SNI Guard、ECH 密钥、Realms、TUN 配置/ICMP/路由、出站/解析器/嗅探、日志、sockopts、masquerade、Mimic 等；1 个真实 v2fly 数据测试（`#[ignore]`，需 `/tmp/hysteria-upstream`） |
+| [acl_cli.rs](../tests/acl_cli.rs) | 6 | `acl translate` 文件/stdin/`-`/边界/错误、`acl test` 输出/rulesFile/legacyFile/解析失败/错误 |
+| [acl_expr.rs](../tests/acl_expr.rs) | 19 | 表达式语义/编译错误、matcher 形式、legacy 与表达式一致、`acl translate`/`acl test` 与官方一致、`rules`/`rulesFile`/`legacy`/`legacyFile`、Geo 属性/自动下载/离线校验、配置校验 |
+| [acl_geo.rs](../tests/acl_geo.rs) | 10 | GeoIP/GeoSite 解析与匹配、IPv4-mapped、协议/端口、`@attr`、`inverse_match`、`geoip:private` 回退、缺失/损坏/空数据、非法规则、rewrite 互斥、`check --server` |
+| [acme.rs](../tests/acme.rs) | 15 | 10 个配置/CLI 校验（不联网）+ 5 个 Pebble 端到端（HTTP-01 always-valid、HTTP-01 真实校验+缓存复用、TLS-ALPN-01、legacy 模式、`server ready` 仅在证书可用后）；无 Pebble 时 5 个自动跳过 |
+| [acme_dns.rs](../tests/acme_dns.rs) | 6 | Pebble DNS-01 通配符+apex、缓存复用、同进程并发 bind 共享订单、多进程共享缓存锁、ZeroSSL EAB+DNS-01 通配符、显式 EAB 自定义 CA 的 HTTP-01/TLS-ALPN-01；无 Pebble 时跳过 |
+| [chrome_parrot.rs](../tests/chrome_parrot.rs) | 5 + 4 ignored | 5 个常规（Initial 线形、Rust 往返、ECH+Chrome 往返、fixtures 结构比对、关闭回退）+ 4 个官方互通（ignored） |
+| [commands.rs](../tests/commands.rs) | 13 | share/QR、`client --qr`、cert SAN/有效期/pin/覆盖/错误、help、日志级别/格式/env、配置搜索、`check-update` mock、ping 地址、speedtest 按时间/按大小 E2E |
+| [ech.rs](../tests/ech.rs) | 11 | 密钥生成/加载/校验、ACME+ECH 校验、密钥轮换 PEM、Rust ECH TCP/UDP/speedtest、ChromeParrot disabled ECH、轮换重试、fail-closed、错误密钥、AEAD 套件/PEM 输入、仅重试一次、官方客户端 ECH→Rust 服务端与官方密钥兼容 |
+| [ech_cli.rs](../tests/ech_cli.rs) | 5 | `ech` 生成/0600/输出格式/config-id/aead/覆盖/错误、`check --server` 加载、重复 `--aead` |
 | [features.rs](../tests/features.rs) | 2 | Gecko 下 TCP/UDP 双向；端口跳跃迁移后同一连接/流继续可用 |
-| [http3.rs](../tests/http3.rs) | 2 | 错误口令、同连接分派、控制流阻塞超时 |
-| [loopback.rs](../tests/loopback.rs) | 15 | mTLS、证书指纹、速率协商、重连、多路 UDP、空闲回收、访问限制、取消与半关闭、统计、测速、Salamander |
-| [proxy.rs](../tests/proxy.rs) | 8 | 共端口、CONNECT 早到数据、逐请求认证、分块上传、凭据过滤、SOCKS5 UDP |
-| [transparent.rs](../tests/transparent.rs) | 7 | 6 个 netns 端到端（IPv4/IPv6 × TCP TProxy/UDP TProxy/TCP Redirect）；1 个 ignored 辅助函数 |
-| [network.rs](../tests/network.rs) | 1 | 回环弱网实验（`#[ignore]`） |
-| [interop.rs](../tests/interop.rs) | 9 | 官方 v2.14.1 互通（全部 `#[ignore]`，需 `HYSTERIA_OFFICIAL`） |
+| [http3.rs](../tests/http3.rs) | 2 | 认证后普通 HTTP/3 与代理流交替、控制流阻塞超时 |
+| [interop.rs](../tests/interop.rs) | 9 ignored | 官方 v2.14.1 互通（全部 `#[ignore]`，需 `HYSTERIA_OFFICIAL`） |
+| [interop_ech.rs](../tests/interop_ech.rs) | 4 | Rust 客户端 → 官方 ECH 服务端：正常、retry、无 ECH 密钥 fail-closed、官方密钥轮换 |
+| [interop_netops.rs](../tests/interop_netops.rs) | 3 + 7 ignored | 3 个 netns 常规（防火墙矩阵、Rust 服务端端口段+Rust 客户端 nftables/iptables）；7 ignored（3 辅助 + 4 官方：端口段双向、透明+官方 ECH、透明+官方 Gecko+端口段） |
+| [interop_v04.rs](../tests/interop_v04.rs) | 8 ignored（7 官方 + 1 辅助） | 7 个官方互通（SNI Guard 双向、证书热更新、masquerade+HTTP/HTTPS、ChromeParrot 模式 TCP+UDP、ACME+ECH、TUN+官方服务端）+ 1 个 netns 辅助 |
+| [loopback.rs](../tests/loopback.rs) | 15 | mTLS、证书指纹、速率协商、重连、多路 UDP、空闲回收、访问限制、取消/半关闭、统计、测速、Salamander |
+| [masq.rs](../tests/masq.rs) | 1 | 反向代理 + HTTP/HTTPS 监听、`Alt-Svc`、`X-Forwarded-Proto`、`forceHTTPS` |
+| [mimic.rs](../tests/mimic.rs) | 2 | 假 mimic：过滤器/锁等待/停止清理；缺失二进制报错 |
+| [network.rs](../tests/network.rs) | 3 + 2 ignored | 3 个常规（BBR profile 选择/配置/自适应传输）+ 2 个 ignored（固定速率弱网矩阵、自适应 BBR profile 实验） |
+| [outbound.rs](../tests/outbound.rs) | 16 | 直连模式/绑定、SOCKS5/HTTP 代理（认证/HTTPS/insecure）、Engine 路由、UDP、规则文件、resolver+ACL+outbound E2E、嗅探 TCP HTTP 与 UDP QUIC E2E |
+| [proxy.rs](../tests/proxy.rs) | 21 | 共端口、CONNECT 提前数据、逐请求认证、分块上传、SOCKS5 UDP、HTTP/1.1 Upgrade、Upgrade 被拒/带体 400/非预期 101→502、h2c 回退、h2 prior knowledge（普通/上传/CONNECT/多路复用/407/失败后可用）、extended CONNECT websocket、SOCKS BIND=7、UDP FRAG 丢弃 |
+| [realm.rs](../tests/realm.rs) | 10 + 3 ignored | HTTP/HTTPS rendezvous、IPv4/IPv6/dual、Salamander、lport、重注册、超时/错误；3 个官方互通（ignored） |
+| [resolver.rs](../tests/resolver.rs) | 8 + 1 ignored | system/udp/tcp/DoT/DoH、CNAME、超时/重试、配置解析；1 个 ignored（真实/外部解析相关） |
+| [sniff.rs](../tests/sniff.rs) | 8 | 规则/端口并集、TCP HTTP/TLS、QUIC Initial、超时/上限、UDP 仅改写域名 |
+| [transparent.rs](../tests/transparent.rs) | 16 + 1 ignored | IPv4/IPv6 TCP TProxy/UDP TProxy/TCP Redirect、UDP 双栈、autoFirewall（nftables/iptables/双栈）、Gecko/ECH/端口跳跃组合；1 个 netns 辅助 |
+| [tun.rs](../tests/tun.rs) | 6 + 1 ignored | 配置校验、TCP/UDP/ICMP、路由/排除/清理、手动路由、`Client::run`；1 个 netns 辅助 |
+| Doc-tests | 1 | `src/tun.rs` 文档示例编译 |
 
-### 跨语言对照（官方 v2.14.1）
+**汇总（最终实测）**：**528 passed + 37 ignored**（ignored = 库 1、chrome_parrot 4、interop 9、interop_netops 7、interop_v04 8、network 2、realm 3、resolver 1、transparent 1、tun 1）。部分测试按环境自动跳过或需要显式 ignored 运行：
 
-`tests/interop.rs` 的 9 个用例在提供官方二进制时全部通过（interop 最终完整运行 `9 passed; 0 failed; finished in 15.29s`；本机复跑 5.40s，耗时取决于官方客户端随机端口切换时机）：
+- `interop*` / `interop_v04` / `chrome_parrot`（4 个官方）/ `realm`（3 个官方）需要 `HYSTERIA_OFFICIAL`；未设置时 `interop*` 打印 `SKIP` 并通过，`#[ignore]` 用例不会运行。
+- `interop_ech.rs`、`ech.rs` 的官方用例、`chrome_parrot` 官方用例需要官方二进制；`interop_v04::acme_ech_official_client` 还需 Pebble。
+- `acme.rs` 的 5 个与 `acme_dns.rs` 的 6 个 Pebble 用例需要 `PEBBLE_BIN`、`/tmp/gobin/pebble` 或 `go env GOPATH` 下的 Pebble test 目录；无则跳过。
+- `transparent`/`tun`/`interop_netops` 的 netns 用例需要非特权 `unshare -Urn`、veth、`ip`、`iptables`/`nft`（TUN 还需 `/dev/net/tun`）；不满足时打印跳过并返回成功。
+- `resolver.rs` 的 ignored 用例与库的 `parses_upstream_v2fly_databases` 为可选环境测试。
+- 并行负载下曾观察到 `transparent` 个别用例与 `realm` 竞态偶发失败（高负载编译时）；realm 启动竞态已由 lead 修复，单独与全量重跑均稳定。
+
+### 官方 v2.14.1 互通矩阵
+
+官方二进制位于 `/tmp/hysteria-official`（构建未带 ldflags，`version` 显示 `Unknown`，按来源视为 app/v2.14.1）；端口跳跃/透明代理/TUN/端口段用例在独立 `unshare -Urn` netns 中运行，不触碰宿主网络。建议各文件加 `--test-threads=1` 串行执行以避免端口/负载干扰。
+
+| 测试文件 | 用例数 | 覆盖 | 结果 |
+| --- | ---: | --- | --- |
+| [interop.rs](../tests/interop.rs) | 9 | 默认 QUIC 双向、Salamander 双向、Gecko 双向、Rust 客户端 ECH → 官方 ECH 服务端、端口跳跃双向（netns+iptables） | **9/9**（约 28s） |
+| [interop_ech.rs](../tests/interop_ech.rs) | 4 | Rust 客户端 → 官方 ECH 服务端：正常/retry/无密钥 fail-closed/官方密钥轮换 | **4/4** |
+| [ech.rs](../tests/ech.rs) 官方用例 | 1 | 官方客户端 ECH → Rust 服务端、官方 `ech` 密钥兼容、ChromeParrot disabled、负向拒绝 | **11/11**（含 10 个 Rust 用例） |
+| [chrome_parrot.rs](../tests/chrome_parrot.rs) ignored | 4 | 官方 Chrome 客户端 → Rust 服务端（默认/关闭）、Rust Chrome 客户端 → 官方服务端（默认/关闭）、ECH+ChromeParrot 双向 | **4/4** |
+| [realm.rs](../tests/realm.rs) ignored | 3 | 官方客户端 → Rust 服务端、Rust 客户端 → 官方服务端、官方客户端+Salamander → Rust 服务端 | **3/3** |
+| [interop_netops.rs](../tests/interop_netops.rs) ignored | 4 + 3 helper | 官方服务端端口段+Rust 客户端跳、Rust 服务端端口段+官方客户端跳、透明代理+官方 ECH 服务端、透明代理+官方 Gecko+端口段；3 个 netns helper | **7/7**（4 官方 + 3 helper） |
+| [interop_v04.rs](../tests/interop_v04.rs) | 7 + 1 helper | SNI Guard strict/default/disable 双向、静态证书热重载、masquerade proxy+HTTP/HTTPS 监听+官方客户端、ChromeParrot 模式双向 TCP+UDP、ACME+ECH（Pebble）、TUN+官方服务端；1 个 netns helper | **8/8**（7 官方 + 1 helper SKIP；约 4s；本机独立复跑确认） |
+
+命令示例：
 
 ```sh
-HYSTERIA_OFFICIAL=/tmp/hysteria-official \
-  cargo test --release --locked --test interop -- --ignored --nocapture
+export HYSTERIA_OFFICIAL=/tmp/hysteria-official
+cargo test --release --locked --test interop -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --test interop_ech -- --nocapture --test-threads=1
+cargo test --release --locked --test chrome_parrot -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --test realm -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --test interop_netops -- --ignored \
+  --skip netns_echo_helper --skip netns_udp_probe_helper --skip netns_client_helper --nocapture
+cargo test --release --locked --test interop_v04 -- --ignored --nocapture --test-threads=1
 ```
 
-| 测试名 | 服务端 → 客户端 | 覆盖 | 结果 |
+覆盖矩阵汇总：
+
+| 能力 | Rust ↔ Rust | Rust → 官方 | 官方 → Rust |
 | --- | --- | --- | --- |
-| `default_quic_rust_server_official_client` | Rust → 官方 | TCP 128 KiB、UDP 32 B/3000 B、官方 speedtest | 通过 |
-| `default_quic_official_server_rust_client` | 官方 → Rust | TCP 128 KiB、UDP 32 B/3000 B、Rust speedtest | 通过 |
-| `salamander_rust_server_official_client` | Rust → 官方 | TCP、UDP 32 B/3000 B、官方 speedtest | 通过 |
-| `salamander_official_server_rust_client` | 官方 → Rust | TCP、UDP 32 B/3000 B、Rust speedtest | 通过 |
-| `gecko_rust_server_official_client` | Rust → 官方 | TCP、UDP 32 B/3000 B（`minPacketSize: 512`、`maxPacketSize: 1200`） | 通过 |
-| `gecko_official_server_rust_client` | 官方 → Rust | TCP、UDP 32 B/3000 B（同上） | 通过 |
-| `ech_rust_client_official_server` | 官方 ECH 服务端 → Rust 客户端 | 负向 ECH 拒绝、内联 base64 ping、官方 `ech.pem` ping、TCP、UDP、speedtest | 通过 |
-| `port_hopping_rust_client_official_server` | 官方服务端 → Rust 客户端（netns） | 跳前 TCP/UDP、跨跳后 TCP 64 KiB/UDP 3000 B、iptables 计数 | 通过 |
-| `port_hopping_official_client_rust_server` | Rust 服务端 → 官方客户端（netns） | 同上 | 通过 |
-
-汇总（`v0.3.0` 实测；固定带宽为 v0.2.0 手工记录，未在 v0.3.0 自动化回归）：
-
-| 客户端 → 服务端 | 默认 QUIC | Salamander | Gecko | 端口跳跃 | 客户端 ECH | 固定带宽（v0.2.0） |
-| --- | --- | --- | --- | --- | --- | --- |
-| Rust → Rust | 通过 | 通过 | 通过 | 通过（`features.rs`） | 不适用（无服务端 ECH） | 通过 |
-| Rust → 官方 | 通过 | 通过 | 通过 | 通过 | 通过（官方 ECH 服务端） | 通过 |
-| 官方 → Rust | 通过 | 通过 | 通过 | 通过 | 不支持（Rust 服务端无 ECH） | 通过 |
+| 默认 QUIC（TCP/UDP/speedtest） | 通过 | 通过 | 通过 |
+| Salamander | 通过 | 通过 | 通过 |
+| Gecko | 通过 | 通过 | 通过 |
+| 端口跳跃（netns+iptables） | 通过（features/interop_netops） | 通过 | 通过 |
+| ECH（客户端/服务端） | 通过（ech.rs） | 通过（interop_ech） | 通过（ech.rs） |
+| ChromeParrot 默认/关闭 | 通过（chrome_parrot） | 通过 | 通过 |
+| Realms | 通过（realm.rs） | 通过 | 通过 |
+| 服务端端口段 + 自动防火墙 | 通过（interop_netops） | 通过 | 通过 |
+| 透明代理（TProxy/Redirect） | 通过（transparent） | 透明 + 官方 ECH / 官方 Gecko+端口段 | — |
+| SNI Guard（strict/default/disable） | 通过（库/示例） | 官方服务端 strict/default/disable + Rust 客户端 | 官方客户端 → Rust 服务端 strict/default/disable |
+| 静态证书热更新 | 通过（库单测） | — | 官方客户端观察轮换/坏 key/恢复 |
+| Masquerade proxy + HTTP/HTTPS 监听 | 通过（masq） | — | 官方客户端 + HTTP(S) 请求（interop_v04） |
+| ACME+ECH | 通过（配置校验；Pebble E2E） | — | 官方 ECH 客户端 → Rust ACME+ECH 服务端（interop_v04） |
+| TUN | 通过（tun.rs） | Rust TUN → 官方服务端（interop_v04） | — |
 
 补充说明：
 
-- **官方客户端初始端口**：官方客户端在端口并集中随机选择初始端口，之后每 5s 随机选择（可能重复当前端口，但仍更换本地源端口）；Rust 客户端固定使用第一个端口，之后保证切换到不同端口。端口跳跃用例在 netns 内用 `iptables -t nat -A OUTPUT -p udp --dport 20000:20002 -j REDIRECT --to-ports <server_port>`（外加三条逐端口计数规则）验证，服务端始终单端口监听；Rust 客户端约 5.1s 观测到端口切换，官方客户端 5–15s 不等，测试轮询上限 30s。
-- **ECH**：证书 SAN 同时包含真实域名 `inner.example.com` 与公开域名 `public.example.com`；客户端 `tls.sni: inner.example.com`、`tls.ca` 指向该证书。不匹配的 ECH 配置下 `ping` 非零退出并报 `ServerRejectedEncryptedClientHello`（rustls 错误中包含服务端 retry config），未回退明文 SNI；`tls.insecure: true` 同样不能绕过（单独实测）。自动化测试覆盖内联 base64 与官方 `ech.pem` 文件路径两种形式。Rust 服务端配置 `ech` 会报 `unsupported field ech`，因此矩阵不含 Rust 服务端 ECH。
-- **官方客户端 ChromeParrot 例外**：官方客户端设置 `quic.disableChromeParrot: true` 时不声明 QUIC DATAGRAM 能力，Rust 服务端返回 UDP 不可用（TCP 正常）；互通测试均使用默认 ChromeParrot，UDP 正常。原因见[初期调查](feasibility.md)。
-- **未覆盖组合**：Rust 服务端 ECH、官方客户端 ECH、ECH 与 Gecko/端口跳跃组合、官方客户端与 Rust 服务端的 Gecko + 端口跳跃组合、官方服务端内置 `listen: :20000-50000` 端口范围、`disableChromeParrot: true` 组合。**已验证**：Rust 客户端（Gecko + 端口段）→ 官方服务端，在 netns iptables `REDIRECT` 下跳前/跳后 TCP 通过（lead 手工验证；未纳入 `tests/interop.rs`）。
-- **跳过/失败行为**：`HYSTERIA_OFFICIAL` 未设置或为空时，每个互通用例打印 `SKIP <test>: ...` 并返回成功；指向不存在/不可执行文件时明确报错。端口跳跃用例需要 `unshare -Urn`、`ip`、`iptables`，缺失时 preflight 明确失败，不会回退到宿主网络。
-- **环境说明**：本机 `/tmp/hysteria-official` 构建时未带 ldflags，`version` 显示 `Unknown`，无法从二进制断言版本号，只能按来源视为 v2.14.1；互通结果仅适用于该实测二进制与上述配置组合。
+- **ChromeParrot disabled UDP（已修复）**：官方客户端 `disableChromeParrot: true` 时不声明 `max_datagram_frame_size`；v0.4.0 服务端按上游 `AssumePeerMaxDatagramFrameSize` 行为假定 1200 字节上限，`interop_v04::chrome_parrot_modes_tcp_udp_forwarding` 验证双向 TCP+UDP（默认与关闭）均正常。该例外在 v0.3.0 曾存在，v0.4.0 已不再适用。
+- **SNI Guard**：`interop_v04` 验证官方客户端在 Rust 服务端 `strict`/默认 `dns-san` 下匹配 SNI 通过、不匹配拒绝、`disable` 放行；官方服务端三种模式与 Rust 客户端行为一致。无 SNI 连接在 Rust 侧 dns-san/strict 下被拒绝（上游回退本机 IP，差异见 [TLS](tls.md)）。
+- **官方服务端就绪竞态**：上游官方服务端在 `go s.Serve()` 之前就打印 `server up and running`，存在就绪竞态；Realm 用例已改为等待日志后再连接，`interop_netops::transparent_official_ech_server` 增加了 `Client::new` 重试（5 次/200ms）。此前偶发 `Remote reset: H3_NO_ERROR`；修复后 realm 3/3、interop_netops 官方 4/4 稳定。
+- **ACME+ECH**：`interop_v04::acme_ech_official_client` 使用 Pebble HTTP-01 签发证书 + 服务端 ECH 密钥，验证官方 ECH 客户端与 Rust ECH 客户端均可连接；Pebble 不可用时自动 SKIP。
+- **TUN+官方**：`interop_v04::tun_official_server` 在嵌套 netns 中运行官方服务端与 Rust TUN 客户端，验证 TCP/UDP 与 SIGTERM 后路由清理；需要 `/dev/net/tun`、veth、策略路由。
+- **透明代理+官方**：`interop_netops` 验证 Rust 客户端 `autoFirewall` + 官方 ECH 服务端（TCP/UDP、转发与本机流量）以及官方 Gecko 服务端 + 端口段 + Rust Gecko+端口跳跃+透明代理。
+- **官方 ACL UDP hijack**：上游官方服务端对 UDP hijack 无回包（lead 记录）；netops 测试已避开该组合。
+- **官方二进制**：`/tmp/hysteria-official` 未带版本 ldflags；互通结果仅适用于该实测二进制与上述配置组合。
+- **负载下偶发**：一次并行编译高负载时 `transparent` 2 个用例失败，随后单独与全量重跑均 16/16；测试建议在稳定负载下运行。`interop_netops` 官方 ECH 用例的官方服务端就绪竞态已用重试处理（见上）。
 
-### 透明代理测试
+### ACME 测试
 
-`tests/transparent.rs` 在 `unshare -Urn` 创建的私有 netns 中运行，每个用例使用独立 veth 对、第二个 netns 和 iptables/ip6tables 规则，结束后清理；不触碰宿主网络。本机实测 **6 passed**（IPv4 3 个 + IPv6 3 个；另有 1 个 ignored 辅助函数），耗时约 2.3s：
+`tests/acme.rs` 15 个（10 配置/CLI + 5 Pebble），`tests/acme_dns.rs` 6 个（Pebble DNS-01）。本机实测：
+
+```sh
+PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme -- --nocapture
+# 15 passed; 0 failed（约 6s）
+PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme_dns -- --nocapture
+# 6 passed; 0 failed（约 8s）
+```
+
+- Pebble 测试在进程内串行（全局互斥），每个测试独立临时目录、Pebble 配置、日志与缓存目录，结束清理子进程；默认并行运行 `cargo test` 时非 Pebble 用例仍并行。
+- 真实校验使用 IP 标识符 `127.0.0.1`（Pebble VA 直接拨号，不依赖 DNS）；mock DNS + `webhook` 提供商用于 DNS-01 通配符/apex、传播检查与清理；ZeroSSL EAB 用例使用本地 mock directory/EAB 端点。
+- 并发缓存锁：`pebble_dns01_concurrent_binds_share_one_order`（同进程并发 bind）与 `pebble_dns01_concurrent_processes_share_one_order`（多进程）验证共享缓存/订单。
+- `acme_ech_official_client`（interop_v04）覆盖 ACME+ECH 端到端；`acme` 与 `tls.cert`/`tls.key` 互斥、`check --server` 纯校验、端口占用与不可达 CA 启动错误均有测试。
+
+### TUN 测试
+
+`tests/tun.rs` 在嵌套 netns 中运行（6 passed + 1 helper；约 2.5s）：
+
+```sh
+cargo test --release --locked --test tun -- --nocapture
+```
+
+覆盖配置校验、IPv4/IPv6 TCP（128 KiB + 半关闭）、UDP、ICMP echo、MTU 1400、策略路由表 2022/规则 9000/9001、排除项、手动路由、遗留规则清理、`Client::run` 仅 TUN 监听与退出清理；无 netns/`/dev/net/tun` 等时自动跳过。官方互通见 `interop_v04::tun_official_server`。
+
+### 透明代理与自动防火墙测试
+
+`tests/transparent.rs` **16 passed + 1 ignored**（约 7.6s，netns）：
 
 ```sh
 cargo test --release --locked --test transparent -- --nocapture
 ```
 
-- TCP TProxy IPv6 用例还验证了 `[::]:15001` 双栈监听可接受 IPv4-mapped 流量；UDP TProxy `[::]:15003` 仅 IPv6。
-- 无 `unshare`/veth/TPROXY/REDIRECT 目标时自动 `skipping ...`；IPv6 用例额外要求 `ip6tables` 与 IPv6 地址配置。
-- 5 个单元测试（`sockaddr` v4/v6 解析、截断/未知 family 拒绝、`cmsg` 原始目标、忽略无关 `cmsg`、IPv4-mapped 归一化）计入库单元测试。
+覆盖 IPv4/IPv6 三种入口、UDP TProxy `[::]` 双栈、`autoFirewall`（TCP TProxy nftables/iptables、双栈、UDP 双栈、TCP Redirect 含双栈）、透明 + Gecko、透明 + ECH（Rust ECH 服务端）、透明 + 端口跳跃。`tests/interop_netops.rs` 常规 **3 passed**：`firewall_redirect_matrix`（nftables/iptables、通配/IPv4/IPv6、本地与转发探测、远端不误伤、清理）+ `server_port_range_rust_hop_nftables`/`_iptables`；官方 4 个见互通矩阵。
 
-### ACME 测试
+### 代理测试（HTTP/2、Upgrade、SOCKS5）
 
-`tests/acme.rs` 共 11 个用例：8 个配置/校验测试（不联网）与 3 个 Pebble 端到端测试（自动检测 `PEBBLE_BIN`、`/tmp/gobin/pebble` 或 `go env GOPATH` 下的 Pebble test 目录；不存在时跳过）。本机实测：
+`tests/proxy.rs` **21 passed**，库内 `proxy::` 单元测试 11 个：
 
 ```sh
-PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme -- --nocapture
-# 11 passed; 0 failed（约 10.4s，默认并行；HTTP-01 always-valid、HTTP-01 真实校验 + 缓存复用、TLS-ALPN-01 真实校验）
+cargo test --release --locked --test proxy -- --nocapture
 ```
 
-- Pebble 测试在进程内通过异步互斥锁串行，避免并行分配端口冲突；每个测试使用独立临时目录、Pebble 配置、日志与缓存目录，结束时清理子进程。修复前并行运行曾因端口碰撞失败；修复后默认并行稳定通过。
-- Pebble 要求 ACME 请求带 `User-Agent`，测试已处理。
-- 真实校验测试使用 IP 标识符 `127.0.0.1`，Pebble VA 直接拨号，不依赖 DNS；`localhost` 的真实 HTTP-01 与 TLS-ALPN-01 另行手工验证通过。
-- 缓存复用测试第二次启动服务端后等待 250ms 再连接，并断言 Pebble 订单数不增加。
-- lead 手工验证：Rust 服务端经 Pebble HTTP-01 获取证书，QUIC 客户端连接并 `speedtest` 成功。
-- `check --server` 不联网、不绑定端口；测试覆盖 `acme` 与 `tls.cert`/`tls.key` 互斥、非法字段、`caFile`/`insecure`、端口占用与不可达 CA 启动行为。
+新增覆盖：HTTP/1.1 Upgrade 双向桥接（含两侧提前数据）、Upgrade 被拒回退普通响应、带体 Upgrade 400、非预期 101→502、`Upgrade: h2c` 不升级（按普通 HTTP/1.1 处理）、h2 prior knowledge 普通请求/上传/CONNECT/多路复用/失败后连接可用/407 后可用、h2 extended CONNECT websocket 映射与拒绝（未知协议 501、origin 非 101 的 403 原样/2xx→502）、SOCKS5 BIND 返回 7、UDP FRAG 丢弃且未分片流量正常。
 
-### 本地弱网实验
+### CLI 测试
 
-运行 `cargo test --release --locked --test network -- --ignored --nocapture`。[测试代码](../tests/network.rs)使用用户态 UDP 中继，在两个方向分别加入一半的目标延迟，按固定种子随机丢包。Rust 双端每组新建连接，上下行目标均为 8 Mbps，各传输 1,000,000 字节。下表为 v0.2.0 的一次发布构建实测（保留作历史记录），单位 Mbps，各单元格按下载 / 上传排列。
+`tests/commands.rs` **13**、`tests/ech_cli.rs` **5**、`tests/acl_cli.rs` **6**（共 24）。覆盖 share/QR、`client --qr`、cert SAN/有效期/pin/覆盖/错误、help、日志级别/格式/env、配置搜索、`check-update` mock（`HYSTERIA_R_UPDATE_URL`）、`ping` 地址与 `speedtest` 按时间/按大小 E2E、`ech` 生成/0600/输出/`--config-id`/`--aead`/覆盖/错误/`check --server`、`acl translate`（文件/stdin/`-`/空输入/IPv6/特殊字符/CRLF/错误）与 `acl test`（输出/rulesFile/legacyFile/解析失败/错误）。
 
-| 附加往返时延 | 0% 丢包 | 1% 丢包 | 5% 丢包 |
-| --- | --- | --- | --- |
-| 20 ms | 8.01 / 7.81 | 7.99 / 7.83 | 7.95 / 7.68 |
-| 100 ms | 8.00 / 7.25 | 8.00 / 7.24 | 7.21 / 6.74 |
-| 250 ms | 7.99 / 6.39 | 7.74 / 6.31 | 4.54 / 5.34 |
+### 示例配置校验
 
-> **v0.3.0 说明**：上表 250 ms/5% 的 4.54 是尾部/控制包丢失导致的坏样本；v0.3.0 基线（改动前）250 ms/5% 约 6.51/5.36 Mbps，本次也偶发过 3.30 Mbps 的单次坏样本。官方在 250 ms/5% 同样有 5.25–8.69 Mbps 的方差。v0.3.0 的最终数据见下方「v0.3.0 弱网对照」。
-
-#### v0.3.0 弱网对照
-
-环境与条件：回环用户态 UDP 中继（固定 FIFO 延迟 + 独立丢包，不含公网抖动/乱序/突发/带宽瓶颈）；1 MB/方向、8 Mbps；每格新建连接。默认单次矩阵约 28s；多重复与 4 MB 稳态另计。下载均为客户端观测；官方 `speedtest` 上传为服务端观测，Rust CLI 上传为客户端观测；`tests/network.rs` 同时输出 `upload_server_mbps`（服务端口径）供严格同口径比较。
-
-**Rust 双端（1 MB；均值，Mbps；下载 / 上传(client) / 上传(server)）**
-
-| 附加往返时延 | 0% 丢包 | 1% 丢包 | 5% 丢包 |
-| --- | --- | --- | --- |
-| 20 ms | 7.99 / 7.81 / 7.82 (n=3) | 7.99 / 7.82 / 7.82 (n=3) | 7.95 / 7.55 / 7.36 (n=5) |
-| 100 ms | 8.00 / 7.24 / 7.26 (n=3) | 7.99 / 7.25 / 7.26 (n=3) | 7.24 / 6.38 / 6.39 (n=5) |
-| 250 ms | 8.00 / 6.37 / 6.38 (n=3) | 7.76 / 6.02 / 6.03 (n=3) | 6.52 / 5.15 / 4.87 (n=5) |
-
-**官方 v2.14.1 双端（1 MB；均值，Mbps；下载 / 上传(server)）**
-
-| 附加往返时延 | 0% 丢包 | 1% 丢包 | 5% 丢包 |
-| --- | --- | --- | --- |
-| 20 ms | 7.90 / 7.78 (n=2) | 7.89 / 7.75 (n=3) | 7.85 / 7.52 (n=5) |
-| 100 ms | 7.88 / 7.19 (n=2) | 7.45 / 6.87 (n=3) | 7.19 / 6.45 (n=5) |
-| 250 ms | 7.91 / 6.34 (n=2) | 7.04 / 5.62 (n=3) | 6.47 / 5.09 (n=5) |
-
-- 官方 250 ms/5% 下载范围 5.25–8.69 Mbps（含一次 8.69 的过冲：早期丢包样本放大 pacing rate）；Rust 250 ms/5% 下载范围 6.49–6.56 Mbps，更稳定。官方 250 ms/5% 上传均值 5.09 Mbps（2 次全表样本为 4.98/4.02 Mbps），Rust 为 4.87 Mbps（server 口径，5 次均值）。
-- 单次默认矩阵（Rust，下载 / 上传(client)，Mbps）：20 ms 8.00/7.82、8.00/7.82、7.98/7.71；100 ms 8.00/7.24、8.00/7.24、6.78/6.63；250 ms 7.99/6.37、7.75/6.03、6.51/5.34。
-- 改动前基线（3 次均值）：250 ms/5% 6.51/5.36、100 ms/5% 7.18/6.62、250 ms/1% 7.75/6.03。v0.2.0 表中的 4.54 属于尾部/控制包丢失的坏样本；本次 250 ms/5% 也偶发过 3.30 的单次坏样本。改动后 8 Mbps 行为与基线统计一致，未显著抬高 250 ms/5%。
-
-**4 MB 稳态（5% 丢包，n=3 均值，Mbps；下载 / 上传(server)）**
-
-| 附加往返时延 | Rust 双端 | 官方双端 |
-| --- | --- | --- |
-| 100 ms | 7.52（7.02–7.82）/ 7.63 | 7.73（7.56–7.88）/ 7.53 |
-| 250 ms | 7.31（7.15–7.43）/ 7.12 | 7.50（7.41–7.62）/ 6.96 |
-
-Rust 线速包数更少（约 3100–3140 包 vs 官方约 4400–4550 包，MTU 探测更大），丢包数也更少（约 150 vs 约 210）。
-
-**交叉互通（1 MB，5% 丢包，单次，Mbps；下载 / 上传）**：官方服务端 + Rust 客户端 100 ms 6.64/6.67、250 ms 6.17/5.43；Rust 服务端 + 官方客户端 100 ms 7.20/6.92、250 ms 5.57/5.31。四组均成功，与同实现结果同量级。
-
-**自适应模式**（`--bandwidth auto`，1 MB）：rust/rust、official/official、official→rust、rust→official 在 20/100 ms × 0/1% 均成功；例如 100 ms/1%：rust 13.04/10.10、official 12.57/11.08、official→rust 12.89/10.20、rust→official 11.08/10.97（Mbps，下载 / 上传）。
-
-**改动摘要（`src/bandwidth.rs`）**
-
-- 取消固定 256 MiB cwnd 上限（与 Go Brutal 无上限一致；旧上限会把 10 Gbps/250 ms 的约 625 MB 窗口截到 256 MiB ≈ 4.3 Gbps），保留 10×MTU 下限；新增高码率窗口单测。
-- 固化 pacing 分块为 8192 字节（约 7 个 1200 B 包，接近 Go pacer 的 10 包突发）；250 ms/5% 1 MB×5 次实测中 8 KiB 均值 6.60，优于 1.2/2/4/16/32/64 KiB。
-- `Pacer::reserve` 拆出可测试的 `Clock::reserve_at`（行为不变）；qlog `pacing_rate` 反映丢包补偿后的线速；窗口/补偿算法（2×rate×RTT、5 秒 5 槽、0.8 clamp、50 包最小样本）与 Go Brutal 一致，未改默认行为。
-- 新增 6 个带宽单元测试（补偿阈值/clamp/禁用、高码率窗口与下限、pacer 调度与 1 MB 用时、空闲后 reserve、rate=0 无 pacer），原 2 个保留。
-- 默认行为变化仅限高码率（窗口 >256 MiB，约 >4.1 Gbps@250 ms）不再被截断；8 Mbps 及常见码率行为不变。
-
-结论与原因：
-
-- 1 MB @ 250 ms/5% 的吞吐下降主因不是窗口或限速：调试显示窗口约 515 KB、在途峰值约 270 KB，从未撞窗；4 MB 稳态可达约 7.3/7.1 Mbps。
-- 短传输下降来自尾部丢包恢复（约 1.5 RTT，250 ms 下 0.25–0.4 s）和请求/ack 等小控制包丢失触发 PTO（实测 250 ms 下 ack 阶段 0.25 s → 0.78–0.91 s）；官方同样受影响且方差更大。剩余差距是 QUIC 尾部/控制包恢复的固有开销与短传输方差，应用层 Pacer/窗口无法消除；未发现可显著提升 1 MB@250 ms/5% 且不违背 8 Mbps 语义的改动。
-- 实验未覆盖真实公网、长时间运行、CPU/内存或与 Go 版本的逐包对比；结果只代表本机回环条件。
-
-复验命令：
+24 个示例均使用构建出的二进制在临时目录验证（自签证书含 `localhost,server.example.com,inner.example.com,public.example.com`、`ech.pem`、v2fly `geoip.dat`/`geosite.dat` 放在临时目录；未提交任何证书/密钥/数据文件）：
 
 ```sh
-# Rust 双端默认矩阵（约 28s）
-cargo test --release --locked --test network -- --ignored --nocapture
-
-# 5% 丢包 5 次重复 / 4MB 稳态
-NET_RTTS=20,100,250 NET_LOSSES=5 NET_REPEATS=5 cargo test --release --locked --test network -- --ignored --nocapture
-NET_LEN=4000000 NET_RTTS=250 NET_LOSSES=5 NET_REPEATS=3 cargo test --release --locked --test network -- --ignored --nocapture
-
-# 官方对照 / 交叉互通 / 自适应（需要官方二进制）
-python3 scripts/bench_weak_network.py --targets official --rtts 20,100,250 --losses 0,1,5 --repeats 5
-python3 scripts/bench_weak_network.py --pairs official:rust,rust:official --rtts 100,250 --losses 5
-python3 scripts/bench_weak_network.py --bandwidth auto --rtts 20,100 --losses 0,1
+# 在临时目录中：
+hysteria-r cert --host "localhost,server.example.com,inner.example.com,public.example.com"
+hysteria-r ech --public-name public.example.com -o ech.pem
+# 客户端示例：check -c examples/<file>.yaml
+# 服务端示例：check --server -c examples/<file>.yaml
 ```
+
+结果：**24/24 通过**（客户端 10：client、port-hopping、gecko、ech-client、tproxy、transparent-auto、redirect、tun、realm-client、chrome-parrot；服务端 14：server、gecko-server、ech-server、geoip、acme、acme-dns01、server-port-range、realm-server、acl-rules、outbounds、masq-proxy、bbr-profile、sni-guard、mimic）。另外验证：
+
+- `acl-rules.yaml` 在**没有** `geosite.dat` 的干净目录中 `check --server` 通过（离线延迟自动 Geo 数据库）；`server` 启动时才下载。
+- `geoip.yaml` 显式路径缺少数据文件时 `check --server` 按预期报 `loading acl.geoip ... No such file or directory`。
+- `mimic.yaml` 在未安装 Mimic 的机器上 `check --server` 通过（只校验字段）；实际启动才会要求 `mimic` 二进制。
+- 示例校验后已清理临时目录；仓库中未留下证书/密钥/Geo 数据/ECH 密钥。
+
+### 本地弱网基准
+
+v0.4.0 固定速率与自适应 BBR 三档数据、命令与限制详见 [BBR 与 Brutal](bbr.md#本地弱网基准v040)。摘要（Linux 回环用户态 UDP 中继，1 MB/方向，8 Mbps 固定速率；单次/5 次重复）：
+
+- 固定 8 Mbps、5% 丢包（5 次均值）：100 ms 下载 7.32 Mbps（6.91–7.51）/上传 6.37；250 ms 下载 6.32（5.34–6.97）/上传 client 5.22 /上传 server 4.72。
+- 自适应 BBR profile（1 MB，无带宽上限）：20 ms/0% 下 standard 60.38、conservative 50.81、aggressive 64.69 Mbps 下载；排序 `aggressive > standard > conservative`。仅代表回环、无队列瓶颈条件。
+- 与 v0.3.0 数据同量级；短传输 250 ms/5% 受尾部丢包/PTO 方差主导。v0.4.0 未重跑完整官方弱网对照矩阵（可用 `scripts/bench_weak_network.py` 复验）。
+
+### CI/CD 本地验证
+
+ci-dev2 本地验证（GitHub 运行待 v0.4.0 推送/tag 后确认）：
+
+- `scripts/runtime_smoke.py` 在 Linux 上对 glibc 二进制与本地交叉构建的 x86_64 musl 静态二进制均通过（cert、check、ping、speedtest、TCP 64 KiB、UDP）。
+- 本地用 Rust 1.101 + musl 交叉工具链构建 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl` 成功（静态 ELF、无 `PT_INTERP`；aarch64 仅格式校验）。
+- `scripts/test_release_tooling.py` 9 项通过；stub 打包/校验 7 个归档通过；`scripts/verify_release.py` 检查格式/架构/musl 静态链接并在宿主机运行 glibc+musl 产物。
+- 工作流 YAML 语法/actionlint 与 shellcheck 已检查（ci-dev2）；GitHub Actions 上的 macOS/Windows/musl 运行与 GHCR 首次推送尚未执行。
 
 ## 已知差异与限制
 
-- **服务端 ECH**：Rust 服务端未实现 ECH 终止，配置 `ech` 会报 `unsupported field ech`；Rust 客户端可与官方 ECH 服务端互通。
-- **ECH 轮换**：当前客户端不会自动使用服务端返回的 retry config；密钥轮换后需重新分发 `tls.ech`。fail-closed，`tls.insecure` 不能绕过。
-- **官方 ChromeParrot**：官方客户端关闭 ChromeParrot 后不声明 QUIC DATAGRAM，Rust 服务端返回 UDP 不可用（见[初期调查](feasibility.md)）。
-- **端口跳跃服务端**：Rust 服务端只监听单地址，不内置端口范围或自动防火墙；官方服务端的内置 `listen: :20000-50000` 未纳入本次互通矩阵。
-- **透明代理**：仅 Linux；不自动配置 iptables/nftables/策略路由；`[::]:port` 对 TCP 双栈、对 UDP TProxy 仅 IPv6；不实现 TUN；UDP TProxy 单包上限 4096 字节；未与端口跳跃/Gecko/ECH 组合验证。
-- **ACME**：仅 HTTP-01/TLS-ALPN-01；不支持 DNS-01、通配符、ZeroSSL(EAB)；与静态证书互斥；单证书。Rust 服务端不支持 ECH 终止，因此 ACME 与 ECH 终止无法在 Rust 服务端组合；客户端 ECH 针对官方 ECH 服务端验证。
-- **Geo**：不自动下载/更新数据文件；只支持 legacy ACL，无表达式 ACL、出站列表、协议嗅探或自定义 DNS；`geoip:`/`geosite:` 与 IP 重写互斥。
-- **Brutal**：未逐字节复现官方包级调度；1 MB 短传输方差大；高码率下已移除 256 MiB cwnd 上限，但未做 10 Gbps 级别实测。
-- **平台**：完整功能验证仅在 Linux x86_64；macOS/Windows 只参与编译与发布矩阵；TProxy/Redirect 仅 Linux。
+- **代理**：
+  - 本地 HTTP 代理的非 CONNECT `https://` 绝对 URI 不支持（需 CONNECT）；CONNECT 必须显式 `host:port`（上游无端口默认 80）。
+  - HTTP/2 h2c、HTTP/1.1 Upgrade、h2 extended CONNECT（websocket）是 Hysteria-R 超出上游的增强；上游 HTTP 代理仅 HTTP/1.1 且剥离 Upgrade。
+  - 本地代理无 TLS/ALPN h2、无 HTTP/3；`Upgrade: h2c` 不升级；SOCKS5 BIND 返回 7、UDP FRAG 丢弃（与上游一致的不支持/忽略）；不支持 SOCKS5 分片重组。
+- **TLS/ECH**：
+  - 默认 `tls.sniGuard: dns-san`；无 SNI 连接被 dns-san/strict 拒绝（上游回退本机 IP）；IP/无 SNI 自签场景需 `sniGuard: disable`。
+  - ECH 仅在 QUIC 端点终止；`masquerade.listenHTTPS` 不启用 ECH；ECH 密钥不热重载（轮换需合并旧/新密钥并重启）；HRR 未自动化覆盖；ECH+Gecko 未验证。
+  - 静态证书热更新按 mtime；写入无效私钥/证书时保留旧证书并记录警告；ACME 不使用静态热更新。
+- **TUN**：macOS 实验性、Windows 仅 IPv4/手动路由；不重组 IP 分片；UDP >4096 丢弃；最多 256 TCP 流/128 UDP 会话；仅客户端；与 Mimic/Realms/端口跳跃/透明代理的组合未纳入自动化测试。
+- **Realms**：仅 UDP 打洞、单对端地址、无中继回退；依赖外部 rendezvous 与 STUN；不支持端口跳跃/Mimic；NAT 不兼容时失败；`portMapping` 尽力而为；与 TUN/透明代理/ACME+ECH 等组合未验证。
+- **Mimic**：仅 Linux；依赖外部二进制/内核 eBPF/权限；未做真实 Mimic 端到端验证；与端口跳跃/Realms/服务端端口范围互斥；DNS/地址变化不更新过滤器。
+- **ACME**：单证书；通配符仅 DNS-01；`namedotcom` 移除；无静态证书兜底；首次签发同步等待（默认≤120s）；DNS 传播检查依赖解析器/提供商；`HYSTERIA_ACME_DIR` 仅在 `acme.dir` 未设置时生效；ACME+mTLS 未做端到端；ACME+ECH 端到端见 interop_v04。
+- **ACL/DNS/Geo**：表达式为子集（无闭包/谓词/`if` 块/时间函数）；`matches` 用 Rust regex；`$env` 为 struct-like；`dst.ipv4`/`dst.ipv6` 未解析为空字符串；`client?.ip` 未知为空字符串；GeoSite 仅匹配域名；Geo 自动下载默认访问 `cdn.jsdelivr.net`；显式路径不自动更新；`acl test` 不模拟嗅探；`acl test` 拒绝 port 0/空 host（上游接受）且错误文案为 Rust 风格；`check --server` 离线，缺失自动 Geo 数据库延迟到启动解析。
+- **BBR/Brutal**：BBR 为适配 Quinn 回调的移植，丢失批次/带宽采样/无独立 pacing 与上游有差异；Brutal 未逐字节复现 Go 包级调度；1 MB@250ms/5% 方差大；未重跑完整官方弱网对照与 10 Gbps 级测试；回环 profile 数据不代表公网。
+- **CLI**：`ping` 无地址输出 `RTT`（fork 兼容；有地址为 TCP connect 时间）；`speedtest` 默认按时间 10s（`--data-size 0` 仍按时间）；`cert` 默认 host 为系统主机名（失败回退 localhost）、`--valid-for` 用 humantime（含 `d`）；`check-update` 用 GitHub Releases API（非上游更新 API）；`--log-level/--log-format` 不改变 `server ready`/`client ready`/`TUN listening` 裸 stderr 行；调试 env 在未显式指定级别时提升默认级别；`client --qr` 已 deprecated（用 `share --qr`）。
+- **平台与发布**：完整功能验证仅 Linux x86_64；macOS/Windows 运行时 CI 配置待 v0.4.0 验证；透明代理仅 Linux；TUN macOS/Windows 限制见上；Linux glibc 产物要求 glibc 2.39+（旧发行版用 musl 静态产物）；GitHub Actions 的 macOS/Windows/musl 运行与 GHCR 首次推送尚未在 GitHub 实际执行。
+- **其它**：管理 API 明文、缺 `/dump/streams`；无每用户带宽配额；`auth.http` 超时 8s（上游 10s）；`auth.command` 参数在进程列表可见；无 DNS 出站（仅 ACL 前置 resolver）；无 10 Gbps 级基准；部分跨特性组合（Mimic+ChromeParrot、TUN+Realms、ECH+Gecko、ACME+mTLS）未做端到端验证。

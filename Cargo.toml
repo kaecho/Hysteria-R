@@ -1,6 +1,6 @@
 [package]
 name = "hysteria-r"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 publish = false
 description = "Independent Rust implementation of Hysteria 2"
@@ -10,38 +10,52 @@ anyhow = "1"
 base64 = "0.22"
 blake2 = "0.10"
 bytes = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 fastrand = "2"
 futures-util = "0.3"
+fs2 = "0.4"
 getrandom = "0.4"
 h3 = "0.0.9"
 h3-quinn = "0.0.12"
 http = "1"
+http-body = "1"
 http-body-util = "0.1"
 humantime = "2"
 hyper = { version = "1", features = ["full"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+hickory-proto = "0.26"
+instant-acme = "0.8"
 ipnet = "2"
 percent-encoding = "2"
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 quinn-proto = { version = "0.11.19", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2", "query", "form"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-acme = "0.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
 sha2 = "0.10"
+socket2 = "0.6"
 subtle = "2"
 tokio = { version = "1", features = ["full"] }
+time = "0.3"
 tokio-rustls = "0.26"
+tun = { version = "0.8", features = ["async"] }
+netstack-smoltcp = "0.2"
 url = "2"
 webpki-roots = "1"
+x509-parser = "0.18"
 
 [dev-dependencies]
 tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[patch.crates-io]
+quinn-proto = { path = "vendor/quinn-proto" }
+rustls = { path = "vendor/rustls" }

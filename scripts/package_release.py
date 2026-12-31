@@ -3,13 +3,18 @@
 
 Usage:
     python3 scripts/package_release.py \
-        --version 0.3.0 \
+        --version 0.4.0 \
         --target linux-x86_64 \
         --binary target/release/hysteria-r \
         --out-dir dist
 
 The archive name is ``hysteria-r_<version>_<os>_<arch>.<tar.gz|zip>`` and the
 target key matches the build matrix in ``.github/workflows/release.yml``.
+The ``linux-*-musl`` targets ship statically linked binaries for distributions
+whose glibc is older than the Ubuntu 24.04 build baseline (glibc 2.39); their
+arch component carries a ``-musl`` suffix (``linux_x86_64-musl`` and
+``linux_aarch64-musl``) so both Linux flavours can be published side by side.
+
 Archives are deterministic: entries are sorted, mtimes come from
 ``SOURCE_DATE_EPOCH`` (default 0), uid/gid are zeroed and permissions are
 normalised, so rebuilding the same commit produces identical archives.
@@ -34,11 +39,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # target key -> (archive os, archive arch, archive extension, binary name)
 TARGETS: dict[str, tuple[str, str, str, str]] = {
     "linux-x86_64": ("linux", "x86_64", "tar.gz", "hysteria-r"),
+    "linux-x86_64-musl": ("linux", "x86_64-musl", "tar.gz", "hysteria-r"),
     "linux-aarch64": ("linux", "aarch64", "tar.gz", "hysteria-r"),
+    "linux-aarch64-musl": ("linux", "aarch64-musl", "tar.gz", "hysteria-r"),
     "macos-x86_64": ("macos", "x86_64", "tar.gz", "hysteria-r"),
     "macos-aarch64": ("macos", "aarch64", "tar.gz", "hysteria-r"),
     "windows-x86_64": ("windows", "x86_64", "zip", "hysteria-r.exe"),
 }
+
+# Targets whose Linux binary must be statically linked (no ELF interpreter),
+# checked by verify_release.py.
+MUSL_TARGETS: frozenset[str] = frozenset(
+    target for target in TARGETS if target.startswith("linux-") and target.endswith("-musl")
+)
 
 # Files shipped next to the binary in every archive, relative to the repo root.
 EXTRA_FILES: tuple[str, ...] = (
@@ -179,7 +192,7 @@ def build_archive(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Package a Hysteria-R release archive.")
-    parser.add_argument("--version", required=True, help="release version, e.g. 0.3.0")
+    parser.add_argument("--version", required=True, help="release version, e.g. 0.4.0")
     parser.add_argument("--target", required=True, choices=sorted(TARGETS), help="target key")
     parser.add_argument("--binary", required=True, type=Path, help="path to the built binary")
     parser.add_argument("--out-dir", type=Path, default=Path("dist"), help="output directory (default: dist)")

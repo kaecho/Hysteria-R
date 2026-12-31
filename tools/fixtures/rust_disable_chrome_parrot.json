@@ -1,0 +1,321 @@
+{
+  "datagram_count": 2,
+  "packets": [
+    {
+      "index": 0,
+      "size": 1200,
+      "from": "127.0.0.1:49037",
+      "kind": "initial",
+      "first_byte": "0xcb",
+      "version": 1,
+      "dcid_len": 20,
+      "dcid": "d7e685ae22f55b4893bd1b7ea5e2b0279c049dfd",
+      "scid_len": 8,
+      "scid": "c59404d02a8669a0",
+      "token_len": 0,
+      "length": 1162,
+      "pn_len": 1,
+      "pn": 0,
+      "header_len": 39,
+      "payload_len": 1145,
+      "frames": [
+        {
+          "type": "CRYPTO",
+          "offset": 0,
+          "len": 1141,
+          "frame_len": 1145,
+          "data": "0100062703037d57c60cece04d77f43b2215d1879e673e93f358d0ee82966c9682ef190a844e000006130213011303010005f8000500050100000000000d001c001a0503040306030807080608050804060105010401090409050906002b00030203040010000500030268330000000e000c0000096c6f63616c686f73740039005c030245c0060480800000c0000000ff04de1b0243e86ab20008024400c8bfc70f551755c708a83e3edb546e38230504808000000f08c59404d02a8669a00e01050704808000000404814000000104800075300902406420048000ffff002d00020101001700000033052b052911ec04c00fb18c112c78c5053005129df0d97a7a844d10484279e5afdb8ba32bda21384b987e013a9764cc4232b18bc0833a347afc6a367b50aec7053b5fb469de88b7c4f311508161c9c522bbabbc79b4426a11b6ef7701cb828ec4e31ebc0398a4d47f2522a12e7a4fac543181f0c9ca46b9414ac0e29c63eb345fd8b699f3d79225456bcb77540354c6b2a84c0aec58906ccba8a162f92369359bcfaa52a736f20554c73f99209b1408d0b6c5cd4bf01e4fd48453f2445fc83c084a5d20a7863e233bd6ca96ed3a5c8873b4d14264eaa18005f5b42242596e8a0d5ba3c13da97aafc53d338ab0adba229873398ca062504a28a0da174c302d29981a1f78595ec43a7b10640460612db6c0f9479e0fe37d68007f16cc484cd6738cd9704a138b41b66598b4a190f65c99ca4d198470237b8a2a313b4a864305e433650337daab4457649b8ba8967e75ca91d84f8c4abbe01a45a28634c59114785b4b640a8e223a19e9d443d82202a8c160834cc11af5bd25f02e5bf900125723a4c8659e1932c21b34c97692a23393f69a3078f5753cd20cfd8ab7eb41ca03b517d0dc7909fabbc58abff3bbabdb67bbb2875ee897a8b5a5774274468f707ff3a27407181eeae2adac8146726c22ae654ce2f11cfc8731e2b36447432aabc64b9ec79e1152418935a9d7b10544005995cb5975c0538fb7bb236a13b32648e772c74da688d6ea5d54ab7a2cabc0ce4a1859617b1ee1196fb965ff72455b4c3c1e250c24f60924e7be0818c2c44cb613c61a1bf6cc5351ce719c3d5aa088c0e89308c41a8198cb7ff2699a036a2d5814c7a291ab05a0fe010ba54b3a95ca9cdcd6c32fca0850f08286b51e2227c6399c6c8f4c3d56d23ae261c13fcb0b3d999576db792c8756b1e7940c54a2ef10629dd3233e3b39322788a281c81554b22bc0cc6615b26f0317fe770a109a2220e9a4387379ea67324fe257508193f3b26f6e89976fcb0bf6c90629e96df54735816a4bc38871fc1b958df26a0c95ba2a23b9a52a27d10c0f1b1c80747b99ee174e9f9cadaeebce5ef2755f5909aaa25031a424ef4467db3460643c9e9cd6591af47215307c5f536d64f7be3b938e79e01f12b82ec6b51a856892a6123b1903c2d61cb04fd59ee84ca59813552b601fd3d21bd074b606bc5882f709adda253b107430d3737a903007347edc303f235765da501e353795049b8414e911ed5c7ee5540dfc9197c19a81626ba9ed18062b51cb9f591fbf155a7b2927f8a398c85c"
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "size": 1200,
+      "from": "127.0.0.1:49037",
+      "kind": "initial",
+      "first_byte": "0xc4",
+      "version": 1,
+      "dcid_len": 20,
+      "dcid": "d7e685ae22f55b4893bd1b7ea5e2b0279c049dfd",
+      "scid_len": 8,
+      "scid": "c59404d02a8669a0",
+      "token_len": 0,
+      "length": 1162,
+      "pn_len": 1,
+      "pn": 1,
+      "header_len": 39,
+      "payload_len": 1145,
+      "frames": [
+        {
+          "type": "CRYPTO",
+          "offset": 1141,
+          "len": 438,
+          "frame_len": 443,
+          "data": "46978280d03146eb3c97b721c32c653614c32a7990812a3278c370504392294fb1bdc3e2123281ba009a6e94eb1a378c78ae9247d70346bb3471ab642934977a76256450d28c8028916aba198992aeca481b9d4b795af396f21422465766d577af3652393508c9e4653e2f90c84dbc63bc71ab5bfcade2463cb7cb6270d76e56f18ef1d15e39b37a74138f762b7a5ca771d324341659b1b3bc791c791e26f2a372f0b67cf503489a8b9a622306a4baddc43804d55691e1a3c90ace130c1c169736a1b461aae536e89252b4f927bd4a52cfe1b2067c9db71ac57aa575c9e6cf76a46b5b86906bf32ff7d8cfb51002e08380ecf4ba8f351e7b16708df7b1bde27a0df0e891b34ad1881e18ddbf8e1ec7e74f613b76166fd02c87bcd60b4af8c53ec4f6848c94ca284fa24228c45fa196df139482ea1b8fd28dbb0f714e7a001800610450013942ed88edf02acc8f07c50afb82067adf65c4bea3fe76ce0daeb7885a7bba6833009c5fbcb2b374647de14d886d88af10123b3c94a2bb9055c71108c8b45f70628abe453625233d6f94882ef2b961ff4e918b048a4a4f4ffcd5c5972ca0000a000a000811ec0018001d0017000b00020100"
+        },
+        {
+          "type": "PADDING",
+          "len": 702
+        }
+      ]
+    }
+  ],
+  "crypto_stream_len": 1579,
+  "crypto_contiguous": true,
+  "client_hello": {
+    "handshake_len": 1575,
+    "total_len": 1579,
+    "legacy_version": "0303",
+    "random": "7d57c60cece04d77f43b2215d1879e673e93f358d0ee82966c9682ef190a844e",
+    "session_id_len": 0,
+    "session_id": "",
+    "cipher_suites": [
+      4866,
+      4865,
+      4867
+    ],
+    "cipher_suites_hex": [
+      "0x1302",
+      "0x1301",
+      "0x1303"
+    ],
+    "compression_methods": [
+      0
+    ],
+    "extensions_len": 1528,
+    "extension_order": [
+      5,
+      13,
+      43,
+      16,
+      0,
+      57,
+      45,
+      23,
+      51,
+      10,
+      11
+    ],
+    "extension_order_hex": [
+      "0x0005",
+      "0x000d",
+      "0x002b",
+      "0x0010",
+      "0x0000",
+      "0x0039",
+      "0x002d",
+      "0x0017",
+      "0x0033",
+      "0x000a",
+      "0x000b"
+    ],
+    "extensions": [
+      {
+        "type": 5,
+        "type_hex": "0x0005",
+        "len": 5,
+        "data_hex": "0100000000"
+      },
+      {
+        "type": 13,
+        "type_hex": "0x000d",
+        "len": 28,
+        "schemes": [
+          1283,
+          1027,
+          1539,
+          2055,
+          2054,
+          2053,
+          2052,
+          1537,
+          1281,
+          1025,
+          2308,
+          2309,
+          2310
+        ]
+      },
+      {
+        "type": 43,
+        "type_hex": "0x002b",
+        "len": 3,
+        "versions": [
+          772
+        ]
+      },
+      {
+        "type": 16,
+        "type_hex": "0x0010",
+        "len": 5,
+        "protocols": [
+          "h3"
+        ]
+      },
+      {
+        "type": 0,
+        "type_hex": "0x0000",
+        "len": 14,
+        "server_name": "localhost",
+        "name_type": 0
+      },
+      {
+        "type": 57,
+        "type_hex": "0x0039",
+        "len": 92,
+        "transport_params": {
+          "order": [
+            3,
+            6,
+            4278509083,
+            10930,
+            8,
+            630441341521188295,
+            5,
+            15,
+            14,
+            7,
+            4,
+            1,
+            9,
+            32
+          ],
+          "params": [
+            {
+              "id": 3,
+              "len": 2,
+              "name": "max_udp_payload_size",
+              "value": 1472
+            },
+            {
+              "id": 6,
+              "len": 4,
+              "name": "initial_max_stream_data_bidi_remote",
+              "value": 8388608
+            },
+            {
+              "id": 4278509083,
+              "len": 2,
+              "name": "min_ack_delay_draft07",
+              "value": 1000
+            },
+            {
+              "id": 10930,
+              "len": 0,
+              "name": "grease_quic_bit",
+              "value_hex": ""
+            },
+            {
+              "id": 8,
+              "len": 2,
+              "name": "initial_max_streams_bidi",
+              "value": 1024
+            },
+            {
+              "id": 630441341521188295,
+              "len": 8,
+              "name": "GREASE",
+              "value_hex": "a83e3edb546e3823"
+            },
+            {
+              "id": 5,
+              "len": 4,
+              "name": "initial_max_stream_data_bidi_local",
+              "value": 8388608
+            },
+            {
+              "id": 15,
+              "len": 8,
+              "name": "initial_source_connection_id",
+              "value_hex": "c59404d02a8669a0"
+            },
+            {
+              "id": 14,
+              "len": 1,
+              "name": "active_connection_id_limit",
+              "value": 5
+            },
+            {
+              "id": 7,
+              "len": 4,
+              "name": "initial_max_stream_data_uni",
+              "value": 8388608
+            },
+            {
+              "id": 4,
+              "len": 4,
+              "name": "initial_max_data",
+              "value": 20971520
+            },
+            {
+              "id": 1,
+              "len": 4,
+              "name": "max_idle_timeout",
+              "value": 30000
+            },
+            {
+              "id": 9,
+              "len": 2,
+              "name": "initial_max_streams_uni",
+              "value": 100
+            },
+            {
+              "id": 32,
+              "len": 4,
+              "name": "max_datagram_frame_size",
+              "value": 65535
+            }
+          ]
+        }
+      },
+      {
+        "type": 45,
+        "type_hex": "0x002d",
+        "len": 2,
+        "modes": [
+          1
+        ]
+      },
+      {
+        "type": 23,
+        "type_hex": "0x0017",
+        "len": 0,
+        "data_hex": ""
+      },
+      {
+        "type": 51,
+        "type_hex": "0x0033",
+        "len": 1323,
+        "shares": [
+          {
+            "group": 4588,
+            "len": 1216,
+            "key_hex": "0fb18c112c78c5053005129df0d97a7a844d10484279e5afdb8ba32bda21384b987e013a9764cc4232b18bc0833a347afc6a367b50aec7053b5fb469de88b7c4f311508161c9c522bbabbc79b4426a11b6ef7701cb828ec4e31ebc0398a4d47f2522a12e7a4fac543181f0c9ca46b9414ac0e29c63eb345fd8b699f3d79225456bcb77540354c6b2a84c0aec58906ccba8a162f92369359bcfaa52a736f20554c73f99209b1408d0b6c5cd4bf01e4fd48453f2445fc83c084a5d20a7863e233bd6ca96ed3a5c8873b4d14264eaa18005f5b42242596e8a0d5ba3c13da97aafc53d338ab0adba229873398ca062504a28a0da174c302d29981a1f78595ec43a7b10640460612db6c0f9479e0fe37d68007f16cc484cd6738cd9704a138b41b66598b4a190f65c99ca4d198470237b8a2a313b4a864305e433650337daab4457649b8ba8967e75ca91d84f8c4abbe01a45a28634c59114785b4b640a8e223a19e9d443d82202a8c160834cc11af5bd25f02e5bf900125723a4c8659e1932c21b34c97692a23393f69a3078f5753cd20cfd8ab7eb41ca03b517d0dc7909fabbc58abff3bbabdb67bbb2875ee897a8b5a5774274468f707ff3a27407181eeae2adac8146726c22ae654ce2f11cfc8731e2b36447432aabc64b9ec79e1152418935a9d7b10544005995cb5975c0538fb7bb236a13b32648e772c74da688d6ea5d54ab7a2cabc0ce4a1859617b1ee1196fb965ff72455b4c3c1e250c24f60924e7be0818c2c44cb613c61a1bf6cc5351ce719c3d5aa088c0e89308c41a8198cb7ff2699a036a2d5814c7a291ab05a0fe010ba54b3a95ca9cdcd6c32fca0850f08286b51e2227c6399c6c8f4c3d56d23ae261c13fcb0b3d999576db792c8756b1e7940c54a2ef10629dd3233e3b39322788a281c81554b22bc0cc6615b26f0317fe770a109a2220e9a4387379ea67324fe257508193f3b26f6e89976fcb0bf6c90629e96df54735816a4bc38871fc1b958df26a0c95ba2a23b9a52a27d10c0f1b1c80747b99ee174e9f9cadaeebce5ef2755f5909aaa25031a424ef4467db3460643c9e9cd6591af47215307c5f536d64f7be3b938e79e01f12b82ec6b51a856892a6123b1903c2d61cb04fd59ee84ca59813552b601fd3d21bd074b606bc5882f709adda253b107430d3737a903007347edc303f235765da501e353795049b8414e911ed5c7ee5540dfc9197c19a81626ba9ed18062b51cb9f591fbf155a7b2927f8a398c85c46978280d03146eb3c97b721c32c653614c32a7990812a3278c370504392294fb1bdc3e2123281ba009a6e94eb1a378c78ae9247d70346bb3471ab642934977a76256450d28c8028916aba198992aeca481b9d4b795af396f21422465766d577af3652393508c9e4653e2f90c84dbc63bc71ab5bfcade2463cb7cb6270d76e56f18ef1d15e39b37a74138f762b7a5ca771d324341659b1b3bc791c791e26f2a372f0b67cf503489a8b9a622306a4baddc43804d55691e1a3c90ace130c1c169736a1b461aae536e89252b4f927bd4a52cfe1b2067c9db71ac57aa575c9e6cf76a46b5b86906bf32ff7d8cfb51002e08380ecf4ba8f351e7b16708df7b1bde27a0df0e891b34ad1881e18ddbf8e1ec7e74f613b76166fd02c87bcd60b4af8c53ec4f6848c94ca284fa24228c45fa196df139482ea1b8fd28dbb0f714e7a"
+          },
+          {
+            "group": 24,
+            "len": 97,
+            "key_hex": "0450013942ed88edf02acc8f07c50afb82067adf65c4bea3fe76ce0daeb7885a7bba6833009c5fbcb2b374647de14d886d88af10123b3c94a2bb9055c71108c8b45f70628abe453625233d6f94882ef2b961ff4e918b048a4a4f4ffcd5c5972ca0"
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "type_hex": "0x000a",
+        "len": 10,
+        "groups": [
+          4588,
+          24,
+          29,
+          23
+        ]
+      },
+      {
+        "type": 11,
+        "type_hex": "0x000b",
+        "len": 2,
+        "data_hex": "0100"
+      }
+    ]
+  }
+}

@@ -69,8 +69,12 @@ Gecko 在 Salamander 之外再包一层帧。每个 QUIC 长头部包（首字�
 
 ## 与其它功能的关系
 
-- **端口跳跃**：Gecko 层包裹在跳跃 socket 之上，实现上可以叠加（每个分片仍按当前端口发送）。已验证 Rust 客户端（Gecko + 端口段）→ 官方服务端在 netns iptables `REDIRECT` 下跳前/跳后 TCP 通过；官方客户端组合未纳入自动化测试，生产使用前建议按自己的组合实测。
-- **ECH**：ECH 只加密 TLS ClientHello 中的 SNI；开启 Gecko 后整条连接已不再呈现标准 QUIC 特征，官方文档认为 ECH 不会带来额外收益。两者可同时配置，但本次未验证组合。
+- **端口跳跃**：Gecko 层包裹在跳跃 socket 之上，实现上可以叠加（每个分片仍按当前端口发送）。已验证 Rust 客户端（Gecko + 端口段）→ 官方服务端在 netns `REDIRECT` 下跳前/跳后 TCP 通过；`interop_netops` 还验证了官方 Gecko 服务端（端口段 + 自动防火墙）+ Rust 客户端（Gecko + 端口跳跃 + 透明 `autoFirewall`）组合。
+- **ECH**：ECH 只加密 TLS ClientHello 中的 SNI；开启 Gecko 后整条连接已不再呈现标准 QUIC 特征，官方文档认为 ECH 不会带来额外收益。两者可同时配置，但组合未单独做自动化验证。
+- **ChromeParrot**：ChromeParrot 修改 QUIC/TLS 握手结构，Gecko 修改 UDP 分片/填充；两者可同时配置（ChromeParrot 默认开启，Gecko 互通测试实际上已同时覆盖 ChromeParrot 默认路径），未做指纹级组合验证。
+- **Mimic**：Mimic 在内核 eBPF 层把 UDP 流伪装成 TCP；与 Gecko 相互独立，可同时配置，但未做自动化验证。Mimic 与端口跳跃/Realms 互斥（见 [Mimic](mimic.md)）。
+- **透明代理**：`tests/transparent.rs::transparent_gecko_end_to_end` 验证透明 TProxy（`autoFirewall`）+ Gecko 的 TCP/UDP 端到端；`interop_netops` 验证官方 Gecko 服务端 + 端口段 + 透明代理组合。
+- **TUN / Realms**：Gecko 与 TUN、Realms 可同时配置（Realms 下 Gecko 已由 `tests/realm.rs::rust_client_server_with_obfs` 验证），TUN 组合未验证。
 - **Salamander**：两者互斥，`obfs.type` 只能选其一；密码不同或类型不匹配时连接表现为超时/失败，通常如同服务端未运行。
 - **服务端**：Rust 服务端与官方服务端均支持 Gecko；Rust 客户端与官方客户端双向互通已实测（TCP、UDP，含 3000 字节 UDP 分片）。
 
@@ -97,4 +101,4 @@ cargo test --release --locked --test features -- --nocapture
 - 上游将 Gecko 标为实验性功能；Hysteria-R 的帧处理与参数范围按 v2.14.1 实现，不保证与更早或未来版本互通。
 - 只对 QUIC 长头部（握手）包做分片；短头部数据包仅经 Salamander 混淆。它不会把流量伪装成 TCP，也不改变 QUIC 的版本或 ALPN。
 - 不提供 `obfs.gecko` 的逐包调试输出；排障时请先核对两端密码、类型与版本。
-- 未实现 Mimic/ChromeParrot；若网络完全阻断 UDP，Gecko 也无能为力。
+- 若网络完全阻断 UDP，Gecko 也无能为力；若 DPI 检查 TCP 外观或 QUIC 握手指纹，可考虑 [Mimic](mimic.md) 或 [ChromeParrot](chrome-parrot.md)（两者与 Gecko 的组合未做端到端验证）。

@@ -21,12 +21,13 @@ use anyhow::{Context, Result, anyhow, bail};
 use hysteria_r::{
     Client, Server,
     config::{
-        Acl, Auth, ClientConfig, ClientTls, ServerConfig, ServerTls, TcpRedirect, TcpTProxy,
-        UdpTProxy,
+        Acl, Auth, ClientConfig, ClientTls, Gecko, Obfs, ServerConfig, ServerEch, ServerTls,
+        TcpRedirect, TcpTProxy, UdpTProxy,
     },
+    ech::{self, EchKeyOptions},
 };
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, UdpSocket},
     task::JoinHandle,
     time::{sleep, timeout},
@@ -240,13 +241,15 @@ impl Netns {
             "ip link set lo up && ip link set veth1 up \
              && ip addr add 10.0.0.1/24 dev veth1 \
              && ip route add 198.51.100.0/24 dev veth1 \
-             && ip neigh add 198.51.100.10 lladdr {mac} nud permanent dev veth1"
+             && ip neigh add 198.51.100.10 lladdr {mac} nud permanent dev veth1 \
+             && ip neigh add 10.0.0.2 lladdr {mac} nud permanent dev veth1"
         );
         if ipv6 {
             script.push_str(&format!(
                 " && ip -6 addr add fd00::1/64 dev veth1 nodad \
                  && ip -6 route add 2001:db8::/64 dev veth1 \
-                 && ip -6 neigh add 2001:db8::10 lladdr {mac} nud permanent dev veth1"
+                 && ip -6 neigh add 2001:db8::10 lladdr {mac} nud permanent dev veth1 \
+                 && ip -6 neigh add fd00::2 lladdr {mac} nud permanent dev veth1"
             ));
         }
         run_nsenter(&pid, &["sh", "-c", &script])?;
@@ -330,6 +333,36 @@ impl Netns {
             "table".into(),
             "100".into(),
         ]);
+        Ok(())
+    }
+
+    /// Add a route for the synthetic target networks through `veth0` so
+    /// locally generated probes have a route before auto-firewall interception.
+    fn add_target_route(&mut self, ipv6: bool) -> Result<()> {
+        run_command("ip", &["route", "add", "198.51.100.0/24", "dev", "veth0"])?;
+        self.cleanup.push(vec![
+            "ip".into(),
+            "route".into(),
+            "del".into(),
+            "198.51.100.0/24".into(),
+            "dev".into(),
+            "veth0".into(),
+        ]);
+        if ipv6 {
+            run_command(
+                "ip",
+                &["-6", "route", "add", "2001:db8::/64", "dev", "veth0"],
+            )?;
+            self.cleanup.push(vec![
+                "ip".into(),
+                "-6".into(),
+                "route".into(),
+                "del".into(),
+                "2001:db8::/64".into(),
+                "dev".into(),
+                "veth0".into(),
+            ]);
+        }
         Ok(())
     }
 
@@ -439,8 +472,9 @@ fn netns_available_v6() -> bool {
     })
 }
 
-/// Run the current test in a fresh user + network namespace.
-fn run_in_netns(test_name: &str, available: fn() -> bool) -> Result<()> {
+/// Run the current test in a fresh user + network namespace, optionally with
+/// extra environment variables (for example `HYSTERIA_FIREWALL_BACKEND`).
+fn run_in_netns_env(test_name: &str, available: fn() -> bool, envs: &[(&str, &str)]) -> Result<()> {
     if !available() {
         eprintln!(
             "skipping {test_name}: unprivileged user/network namespaces or netfilter targets unavailable"
@@ -448,11 +482,16 @@ fn run_in_netns(test_name: &str, available: fn() -> bool) -> Result<()> {
         return Ok(());
     }
     let exe = std::env::current_exe()?;
-    let output = Command::new("unshare")
+    let mut command = Command::new("unshare");
+    command
         .args(["-Urn", "--"])
         .arg(&exe)
         .args(["--exact", test_name, "--nocapture"])
-        .env(CHILD_ENV, "1")
+        .env(CHILD_ENV, "1");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let output = command
         .output()
         .context("running test inside user/network namespace")?;
     if output.status.success() {
@@ -464,6 +503,11 @@ fn run_in_netns(test_name: &str, available: fn() -> bool) -> Result<()> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Run the current test in a fresh user + network namespace.
+fn run_in_netns(test_name: &str, available: fn() -> bool) -> Result<()> {
+    run_in_netns_env(test_name, available, &[])
 }
 
 // ---------------------------------------------------------------------------
@@ -505,13 +549,26 @@ async fn start_echo_servers(tcp: bool, udp: bool) -> Result<()> {
     Ok(())
 }
 
-async fn start_server(dir: &Path) -> Result<(SocketAddr, PathBuf)> {
-    let credentials = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+type ServerTask = JoinHandle<()>;
+
+async fn start_server(dir: &Path) -> Result<(SocketAddr, PathBuf, ServerTask)> {
+    start_server_with(dir, |_| {}).await
+}
+
+async fn start_server_with(
+    dir: &Path,
+    configure: impl FnOnce(&mut ServerConfig),
+) -> Result<(SocketAddr, PathBuf, ServerTask)> {
+    let credentials = rcgen::generate_simple_self_signed(vec![
+        "localhost".into(),
+        "inner.example.com".into(),
+        "public.example.com".into(),
+    ])?;
     let cert = dir.join("cert.pem");
     let key = dir.join("key.pem");
     fs::write(&cert, credentials.cert.pem())?;
     fs::write(&key, credentials.signing_key.serialize_pem())?;
-    let server = Server::bind(ServerConfig {
+    let mut cfg = ServerConfig {
         listen: "127.0.0.1:0".into(),
         auth: Auth {
             kind: "password".into(),
@@ -533,15 +590,16 @@ async fn start_server(dir: &Path) -> Result<(SocketAddr, PathBuf)> {
             ..Default::default()
         },
         ..Default::default()
-    })
-    .await?;
+    };
+    configure(&mut cfg);
+    let server = Server::bind(cfg).await?;
     let addr = server.local_addr()?;
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         if let Err(e) = server.run().await {
             eprintln!("test server ended: {e}");
         }
     });
-    Ok((addr, cert))
+    Ok((addr, cert, task))
 }
 
 async fn start_client(
@@ -645,7 +703,7 @@ async fn tcp_tproxy_case() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut netns = Netns::setup(false)?;
     start_echo_servers(true, false).await?;
-    let (server_addr, cert) = start_server(dir.path()).await?;
+    let (server_addr, cert, _server) = start_server(dir.path()).await?;
     netns.add_policy_routing()?;
     let port = TARGET_PORT.to_string();
     netns.add_iptables_rule(
@@ -669,6 +727,7 @@ async fn tcp_tproxy_case() -> Result<()> {
     let handle = start_client(server_addr, cert, |cfg| {
         cfg.tcp_tproxy = Some(TcpTProxy {
             listen: ":15001".into(),
+            auto_firewall: false,
         });
     })
     .await?;
@@ -683,7 +742,7 @@ async fn udp_tproxy_case() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut netns = Netns::setup(false)?;
     start_echo_servers(false, true).await?;
-    let (server_addr, cert) = start_server(dir.path()).await?;
+    let (server_addr, cert, _server) = start_server(dir.path()).await?;
     netns.add_policy_routing()?;
     let port = TARGET_PORT.to_string();
     netns.add_iptables_rule(
@@ -708,6 +767,7 @@ async fn udp_tproxy_case() -> Result<()> {
         cfg.udp_tproxy = Some(UdpTProxy {
             listen: ":15003".into(),
             timeout: Some("10s".into()),
+            auto_firewall: false,
         });
     })
     .await?;
@@ -721,7 +781,7 @@ async fn tcp_redirect_case() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut netns = Netns::setup(false)?;
     start_echo_servers(true, false).await?;
-    let (server_addr, cert) = start_server(dir.path()).await?;
+    let (server_addr, cert, _server) = start_server(dir.path()).await?;
     let port = TARGET_PORT.to_string();
     netns.add_iptables_rule(
         "iptables",
@@ -744,6 +804,7 @@ async fn tcp_redirect_case() -> Result<()> {
     let handle = start_client(server_addr, cert, |cfg| {
         cfg.tcp_redirect = Some(TcpRedirect {
             listen: ":15002".into(),
+            auto_firewall: false,
         });
     })
     .await?;
@@ -765,7 +826,7 @@ async fn tcp_tproxy_ipv6_case() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut netns = Netns::setup(true)?;
     start_echo_servers(true, false).await?;
-    let (server_addr, cert) = start_server(dir.path()).await?;
+    let (server_addr, cert, _server) = start_server(dir.path()).await?;
     netns.add_policy_routing()?;
     netns.add_policy_routing_v6()?;
     let port = TARGET_PORT.to_string();
@@ -792,6 +853,7 @@ async fn tcp_tproxy_ipv6_case() -> Result<()> {
     let handle = start_client(server_addr, cert, |cfg| {
         cfg.tcp_tproxy = Some(TcpTProxy {
             listen: "[::]:15001".into(),
+            auto_firewall: false,
         });
     })
     .await?;
@@ -808,7 +870,7 @@ async fn udp_tproxy_ipv6_case() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut netns = Netns::setup(true)?;
     start_echo_servers(false, true).await?;
-    let (server_addr, cert) = start_server(dir.path()).await?;
+    let (server_addr, cert, _server) = start_server(dir.path()).await?;
     netns.add_policy_routing_v6()?;
     let port = TARGET_PORT.to_string();
     netns.add_iptables_rule(
@@ -833,6 +895,7 @@ async fn udp_tproxy_ipv6_case() -> Result<()> {
         cfg.udp_tproxy = Some(UdpTProxy {
             listen: "[::]:15003".into(),
             timeout: Some("10s".into()),
+            auto_firewall: false,
         });
     })
     .await?;
@@ -846,7 +909,7 @@ async fn tcp_redirect_ipv6_case() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut netns = Netns::setup(true)?;
     start_echo_servers(true, false).await?;
-    let (server_addr, cert) = start_server(dir.path()).await?;
+    let (server_addr, cert, _server) = start_server(dir.path()).await?;
     let port = TARGET_PORT.to_string();
     for (program, target) in [("iptables", TARGET_IP), ("ip6tables", TARGET_IP_V6)] {
         netns.add_iptables_rule(
@@ -871,6 +934,7 @@ async fn tcp_redirect_ipv6_case() -> Result<()> {
     let handle = start_client(server_addr, cert, |cfg| {
         cfg.tcp_redirect = Some(TcpRedirect {
             listen: "[::]:15002".into(),
+            auto_firewall: false,
         });
     })
     .await?;
@@ -880,6 +944,495 @@ async fn tcp_redirect_ipv6_case() -> Result<()> {
     // The same dual-stack listener must also handle IPv4-mapped connections.
     run_client_helper(&netns, "tcp", TARGET.parse()?, &payload)?;
     handle.abort();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Auto-firewall probes and cleanup checks.
+// ---------------------------------------------------------------------------
+
+async fn local_tcp_probe(target: SocketAddr, payload: &str) -> Result<()> {
+    let mut stream = timeout(
+        Duration::from_secs(10),
+        tokio::net::TcpStream::connect(target),
+    )
+    .await
+    .context("local TCP connect timed out")??;
+    stream.write_all(payload.as_bytes()).await?;
+    stream.shutdown().await?;
+    let mut received = Vec::new();
+    timeout(Duration::from_secs(10), stream.read_to_end(&mut received))
+        .await
+        .context("local TCP read timed out")??;
+    assert_eq!(received, payload.as_bytes(), "local TCP echo mismatch");
+    Ok(())
+}
+
+async fn local_udp_probe(target: SocketAddr, payload: &str) -> Result<()> {
+    let bind = if target.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let socket = UdpSocket::bind(bind).await?;
+    socket.connect(target).await?;
+    let expected = format!("echo:{payload}");
+    let mut buf = [0u8; 65536];
+    for _ in 0..5 {
+        socket.send(payload.as_bytes()).await?;
+        match timeout(Duration::from_secs(2), socket.recv(&mut buf)).await {
+            Ok(Ok(n)) if &buf[..n] == expected.as_bytes() => return Ok(()),
+            Ok(Ok(_)) => continue,
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => continue,
+        }
+    }
+    bail!("local UDP probe to {target} did not receive the expected echo");
+}
+
+fn firewall_snapshot() -> String {
+    let mut snapshot = String::new();
+    for (program, args) in [
+        ("nft", vec!["list", "ruleset"]),
+        ("iptables-save", vec![]),
+        ("ip6tables-save", vec![]),
+    ] {
+        let Ok(output) = Command::new(program).args(&args).output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        snapshot.push_str(&String::from_utf8_lossy(&output.stdout));
+    }
+    snapshot
+}
+
+fn firewall_residue() -> Vec<String> {
+    let mut residue = Vec::new();
+    for (program, args) in [
+        ("nft", vec!["list", "ruleset"]),
+        ("iptables-save", vec![]),
+        ("ip6tables-save", vec![]),
+    ] {
+        let Ok(output) = Command::new(program).args(&args).output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if line.to_ascii_lowercase().contains("hysteria") {
+                residue.push(format!("{program}: {line}"));
+            }
+        }
+    }
+    for args in [vec!["rule", "show"], vec!["-6", "rule", "show"]] {
+        if let Ok(output) = run_command("ip", &args) {
+            for line in output.lines() {
+                if line.contains("fwmark 0x1") {
+                    residue.push(format!("ip rule: {line}"));
+                }
+            }
+        }
+    }
+    residue
+}
+
+async fn wait_firewall_clean() -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let residue = firewall_residue();
+        if residue.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            bail!("firewall state left behind after shutdown: {residue:#?}");
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn redirect_rules_installed() -> bool {
+    let snapshot = firewall_snapshot();
+    (snapshot.contains("20001-20002") || snapshot.contains("20001:20002"))
+        && snapshot.to_ascii_lowercase().contains("hysteria")
+}
+
+async fn wait_redirect_rules() -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !redirect_rules_installed() {
+        if Instant::now() >= deadline {
+            bail!("server port-range redirect rules were not installed");
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+fn auto_rule_marker(snapshot: &str, port: u16) -> bool {
+    let port = port.to_string();
+    snapshot.contains(&format!("tproxy to :{port}"))
+        || snapshot.contains(&format!("--on-port {port}"))
+        || snapshot.contains(&format!("redirect to :{port}"))
+        || snapshot.contains(&format!("--to-ports {port}"))
+}
+
+/// Listener sockets are bound before auto-firewall rules are installed, so
+/// wait until the rules for every expected port are visible before sending
+/// traffic through them.
+async fn wait_auto_firewall(ports: &[u16]) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = firewall_snapshot().to_ascii_lowercase();
+        if snapshot.contains("hysteria")
+            && ports.iter().all(|port| auto_rule_marker(&snapshot, *port))
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            bail!("auto-firewall rules were not installed for ports {ports:?}:\n{snapshot}");
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn gecko_obfs() -> Obfs {
+    Obfs {
+        kind: "gecko".into(),
+        salamander: None,
+        gecko: Some(Gecko {
+            password: "transparent-gecko-pass".into(),
+            min_packet_size: None,
+            max_packet_size: None,
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UDP TProxy dual-stack and auto-firewall cases.
+// ---------------------------------------------------------------------------
+
+async fn udp_tproxy_dual_stack_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(true)?;
+    start_echo_servers(false, true).await?;
+    let (server_addr, cert, _server) = start_server(dir.path()).await?;
+    netns.add_policy_routing()?;
+    netns.add_policy_routing_v6()?;
+    let port = TARGET_PORT.to_string();
+    for program in ["iptables", "ip6tables"] {
+        netns.add_iptables_rule(
+            program,
+            "mangle",
+            &[
+                "-i",
+                "veth0",
+                "-p",
+                "udp",
+                "--dport",
+                &port,
+                "-j",
+                "TPROXY",
+                "--on-port",
+                "15003",
+                "--tproxy-mark",
+                "1",
+            ],
+        )?;
+    }
+    let handle = start_client(server_addr, cert, |cfg| {
+        cfg.udp_tproxy = Some(UdpTProxy {
+            listen: "[::]:15003".into(),
+            timeout: Some("10s".into()),
+            auto_firewall: false,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15003, false).await?;
+    // One `[::]:15003` listener serves both address families.
+    run_client_helper(&netns, "udp", TARGET.parse()?, "udp-dual-v4")?;
+    run_client_helper(&netns, "udp", TARGET_V6.parse()?, "udp-dual-v6")?;
+    handle.abort();
+    Ok(())
+}
+
+async fn tcp_tproxy_auto_firewall_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(false)?;
+    netns.add_target_route(false)?;
+    start_echo_servers(true, false).await?;
+    let (server_addr, cert, server_task) = start_server(dir.path()).await?;
+    let handle = start_client(server_addr, cert, |cfg| {
+        cfg.tcp_tproxy = Some(TcpTProxy {
+            listen: ":15001".into(),
+            auto_firewall: true,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15001, true).await?;
+    wait_auto_firewall(&[15001]).await?;
+    let payload = "tcp-auto-firewall-".repeat(256);
+    // Forwarded traffic from the external client namespace.
+    run_client_helper(&netns, "tcp", TARGET.parse()?, &payload)?;
+    // Locally originated traffic (OUTPUT -> mark -> table 100 -> PREROUTING).
+    local_tcp_probe(TARGET.parse()?, &payload).await?;
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+    let _ = server_task.await;
+    wait_firewall_clean().await?;
+    Ok(())
+}
+
+async fn tcp_tproxy_auto_firewall_dual_stack_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(true)?;
+    netns.add_target_route(true)?;
+    start_echo_servers(true, false).await?;
+    let (server_addr, cert, server_task) = start_server(dir.path()).await?;
+    let handle = start_client(server_addr, cert, |cfg| {
+        cfg.tcp_tproxy = Some(TcpTProxy {
+            listen: "[::]:15001".into(),
+            auto_firewall: true,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15001, true).await?;
+    wait_auto_firewall(&[15001]).await?;
+    let payload = "tcp-auto-dual-".repeat(128);
+    run_client_helper(&netns, "tcp", TARGET.parse()?, &payload)?;
+    run_client_helper(&netns, "tcp", TARGET_V6.parse()?, &payload)?;
+    local_tcp_probe(TARGET.parse()?, &payload).await?;
+    local_tcp_probe(TARGET_V6.parse()?, &payload).await?;
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+    let _ = server_task.await;
+    wait_firewall_clean().await?;
+    Ok(())
+}
+
+async fn udp_tproxy_auto_firewall_dual_stack_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(true)?;
+    netns.add_target_route(true)?;
+    start_echo_servers(false, true).await?;
+    let (server_addr, cert, server_task) = start_server(dir.path()).await?;
+    let handle = start_client(server_addr, cert, |cfg| {
+        cfg.udp_tproxy = Some(UdpTProxy {
+            listen: "[::]:15003".into(),
+            timeout: Some("10s".into()),
+            auto_firewall: true,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15003, false).await?;
+    wait_auto_firewall(&[15003]).await?;
+    run_client_helper(&netns, "udp", TARGET.parse()?, "udp-auto-v4")?;
+    run_client_helper(&netns, "udp", TARGET_V6.parse()?, "udp-auto-v6")?;
+    local_udp_probe(TARGET.parse()?, "udp-auto-local-v4").await?;
+    local_udp_probe(TARGET_V6.parse()?, "udp-auto-local-v6").await?;
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+    let _ = server_task.await;
+    wait_firewall_clean().await?;
+    Ok(())
+}
+
+async fn tcp_redirect_auto_firewall_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(false)?;
+    netns.add_target_route(false)?;
+    start_echo_servers(true, false).await?;
+    let (server_addr, cert, server_task) = start_server(dir.path()).await?;
+    let handle = start_client(server_addr, cert, |cfg| {
+        cfg.tcp_redirect = Some(TcpRedirect {
+            listen: ":15002".into(),
+            auto_firewall: true,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15002, true).await?;
+    wait_auto_firewall(&[15002]).await?;
+    let payload = "tcp-redirect-auto-".repeat(256);
+    run_client_helper(&netns, "tcp", TARGET.parse()?, &payload)?;
+    local_tcp_probe(TARGET.parse()?, &payload).await?;
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+    let _ = server_task.await;
+    wait_firewall_clean().await?;
+    Ok(())
+}
+
+async fn tcp_redirect_auto_firewall_dual_stack_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(true)?;
+    netns.add_target_route(true)?;
+    start_echo_servers(true, false).await?;
+    let (server_addr, cert, server_task) = start_server(dir.path()).await?;
+    let handle = start_client(server_addr, cert, |cfg| {
+        cfg.tcp_redirect = Some(TcpRedirect {
+            listen: "[::]:15002".into(),
+            auto_firewall: true,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15002, true).await?;
+    wait_auto_firewall(&[15002]).await?;
+    let payload = "tcp-redirect-auto-dual-".repeat(128);
+    run_client_helper(&netns, "tcp", TARGET.parse()?, &payload)?;
+    run_client_helper(&netns, "tcp", TARGET_V6.parse()?, &payload)?;
+    local_tcp_probe(TARGET.parse()?, &payload).await?;
+    local_tcp_probe(TARGET_V6.parse()?, &payload).await?;
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+    let _ = server_task.await;
+    wait_firewall_clean().await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Combo cases: transparent + Gecko / ECH / port hopping.
+// ---------------------------------------------------------------------------
+
+async fn transparent_gecko_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(false)?;
+    netns.add_target_route(false)?;
+    start_echo_servers(true, true).await?;
+    let (server_addr, cert, server_task) = start_server_with(dir.path(), |cfg| {
+        cfg.obfs = Some(gecko_obfs());
+    })
+    .await?;
+    let handle = start_client(server_addr, cert, |cfg| {
+        cfg.obfs = Some(gecko_obfs());
+        cfg.tcp_tproxy = Some(TcpTProxy {
+            listen: ":15001".into(),
+            auto_firewall: true,
+        });
+        cfg.udp_tproxy = Some(UdpTProxy {
+            listen: ":15003".into(),
+            timeout: Some("10s".into()),
+            auto_firewall: true,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15001, true).await?;
+    let handle = wait_ready(handle, 15003, false).await?;
+    wait_auto_firewall(&[15001, 15003]).await?;
+    let tcp_payload = "transparent-gecko-tcp-".repeat(128);
+    run_client_helper(&netns, "tcp", TARGET.parse()?, &tcp_payload)?;
+    run_client_helper(&netns, "udp", TARGET.parse()?, "transparent-gecko-udp")?;
+    local_tcp_probe(TARGET.parse()?, &tcp_payload).await?;
+    local_udp_probe(TARGET.parse()?, "transparent-gecko-local").await?;
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+    let _ = server_task.await;
+    wait_firewall_clean().await?;
+    Ok(())
+}
+
+async fn transparent_ech_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(false)?;
+    netns.add_target_route(false)?;
+    start_echo_servers(true, true).await?;
+    let generated = ech::generate(&EchKeyOptions {
+        public_name: "public.example.com".into(),
+        config_id: Some(42),
+        ..Default::default()
+    })?;
+    let key_path = dir.path().join("ech.pem");
+    fs::write(&key_path, &generated.key_pem)?;
+    let (server_addr, cert, server_task) = start_server_with(dir.path(), |cfg| {
+        cfg.ech = Some(ServerEch {
+            key_path: key_path.clone(),
+        });
+    })
+    .await?;
+    let key_arg = key_path.to_string_lossy().into_owned();
+    let handle = start_client(server_addr, cert, move |cfg| {
+        cfg.tls.sni = "inner.example.com".into();
+        cfg.tls.ech = key_arg;
+        cfg.tcp_tproxy = Some(TcpTProxy {
+            listen: ":15001".into(),
+            auto_firewall: true,
+        });
+        cfg.udp_tproxy = Some(UdpTProxy {
+            listen: ":15003".into(),
+            timeout: Some("10s".into()),
+            auto_firewall: true,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15001, true).await?;
+    let handle = wait_ready(handle, 15003, false).await?;
+    wait_auto_firewall(&[15001, 15003]).await?;
+    let tcp_payload = "transparent-ech-tcp-".repeat(128);
+    run_client_helper(&netns, "tcp", TARGET.parse()?, &tcp_payload)?;
+    run_client_helper(&netns, "udp", TARGET.parse()?, "transparent-ech-udp")?;
+    local_tcp_probe(TARGET.parse()?, &tcp_payload).await?;
+    local_udp_probe(TARGET.parse()?, "transparent-ech-local").await?;
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+    let _ = server_task.await;
+    wait_firewall_clean().await?;
+    Ok(())
+}
+
+async fn transparent_port_hopping_case() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut netns = Netns::setup(false)?;
+    netns.add_target_route(false)?;
+    start_echo_servers(true, true).await?;
+    let (server_addr, cert, server_task) = start_server_with(dir.path(), |cfg| {
+        cfg.listen = "127.0.0.1:20000-20002".into();
+    })
+    .await?;
+    assert_eq!(server_addr.port(), 20000, "server must bind the first port");
+    wait_redirect_rules().await?;
+    let handle = start_client(server_addr, cert, |cfg| {
+        cfg.server = "127.0.0.1:20000-20002".into();
+        cfg.transport.udp.hop_interval = Some("5s".into());
+        cfg.tcp_tproxy = Some(TcpTProxy {
+            listen: ":15001".into(),
+            auto_firewall: true,
+        });
+        cfg.udp_tproxy = Some(UdpTProxy {
+            listen: ":15003".into(),
+            timeout: Some("10s".into()),
+            auto_firewall: true,
+        });
+    })
+    .await?;
+    let handle = wait_ready(handle, 15001, true).await?;
+    let handle = wait_ready(handle, 15003, false).await?;
+    wait_auto_firewall(&[15001, 15003]).await?;
+    let tcp_payload = "transparent-hop-tcp-".repeat(128);
+    run_client_helper(&netns, "tcp", TARGET.parse()?, &tcp_payload)?;
+    run_client_helper(&netns, "udp", TARGET.parse()?, "transparent-hop-before")?;
+    // The client hops every 5s; traffic must survive the switch to a
+    // redirected (non-listening) port.
+    sleep(Duration::from_millis(6500)).await;
+    assert!(
+        redirect_rules_installed(),
+        "port-range redirect rules disappeared while the server was running"
+    );
+    run_client_helper(&netns, "tcp", TARGET.parse()?, &tcp_payload)?;
+    run_client_helper(&netns, "udp", TARGET.parse()?, "transparent-hop-after")?;
+    local_tcp_probe(TARGET.parse()?, &tcp_payload).await?;
+    handle.abort();
+    let _ = handle.await;
+    server_task.abort();
+    let _ = server_task.await;
+    wait_firewall_clean().await?;
     Ok(())
 }
 
@@ -938,5 +1491,120 @@ async fn tcp_redirect_ipv6_end_to_end() -> Result<()> {
         return run_in_netns("tcp_redirect_ipv6_end_to_end", netns_available_v6);
     }
     timeout(Duration::from_secs(30), tcp_redirect_ipv6_case()).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn udp_tproxy_dual_stack_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns("udp_tproxy_dual_stack_end_to_end", netns_available_v6);
+    }
+    timeout(Duration::from_secs(30), udp_tproxy_dual_stack_case()).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_tproxy_auto_firewall_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns("tcp_tproxy_auto_firewall_end_to_end", netns_available);
+    }
+    timeout(Duration::from_secs(30), tcp_tproxy_auto_firewall_case()).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_tproxy_auto_firewall_iptables_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns_env(
+            "tcp_tproxy_auto_firewall_iptables_end_to_end",
+            netns_available,
+            &[("HYSTERIA_FIREWALL_BACKEND", "iptables")],
+        );
+    }
+    timeout(Duration::from_secs(30), tcp_tproxy_auto_firewall_case()).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_tproxy_auto_firewall_dual_stack_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns(
+            "tcp_tproxy_auto_firewall_dual_stack_end_to_end",
+            netns_available_v6,
+        );
+    }
+    timeout(
+        Duration::from_secs(30),
+        tcp_tproxy_auto_firewall_dual_stack_case(),
+    )
+    .await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn udp_tproxy_auto_firewall_dual_stack_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns(
+            "udp_tproxy_auto_firewall_dual_stack_end_to_end",
+            netns_available_v6,
+        );
+    }
+    timeout(
+        Duration::from_secs(30),
+        udp_tproxy_auto_firewall_dual_stack_case(),
+    )
+    .await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_redirect_auto_firewall_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns("tcp_redirect_auto_firewall_end_to_end", netns_available);
+    }
+    timeout(Duration::from_secs(30), tcp_redirect_auto_firewall_case()).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_redirect_auto_firewall_dual_stack_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns(
+            "tcp_redirect_auto_firewall_dual_stack_end_to_end",
+            netns_available_v6,
+        );
+    }
+    timeout(
+        Duration::from_secs(30),
+        tcp_redirect_auto_firewall_dual_stack_case(),
+    )
+    .await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transparent_gecko_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns("transparent_gecko_end_to_end", netns_available);
+    }
+    timeout(Duration::from_secs(30), transparent_gecko_case()).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transparent_ech_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns("transparent_ech_end_to_end", netns_available);
+    }
+    timeout(Duration::from_secs(30), transparent_ech_case()).await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transparent_port_hopping_end_to_end() -> Result<()> {
+    if !in_child_netns() {
+        return run_in_netns("transparent_port_hopping_end_to_end", netns_available);
+    }
+    timeout(Duration::from_secs(45), transparent_port_hopping_case()).await??;
     Ok(())
 }

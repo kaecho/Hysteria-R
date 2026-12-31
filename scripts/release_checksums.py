@@ -9,6 +9,10 @@ Usage:
 (``<hex>  <filename>``, sorted by filename). ``verify`` checks that every
 listed file exists with the recorded digest and that no release artifact in
 the directory is left unlisted.
+
+Every file in the artifact directory is covered, so adding release targets
+(for example the static ``linux-*-musl`` archives) automatically extends
+``SHA256SUMS`` without changing this script.
 """
 
 from __future__ import annotations

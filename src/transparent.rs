@@ -2,7 +2,8 @@
 //!
 //! On Linux, [`bind`] creates the configured listeners and [`Listeners::run`]
 //! serves them. Interception itself (iptables/nftables rules and policy
-//! routing) is configured by the operator, as with upstream Hysteria.
+//! routing) is configured by the operator, or installed automatically when a
+//! listener sets `autoFirewall: true` (see [`crate::firewall`]).
 //!
 //! TPROXY TCP: the listening socket sets `IP_TRANSPARENT`/`IPV6_TRANSPARENT`;
 //! after `accept`, `local_addr()` is the original destination.
@@ -11,18 +12,68 @@
 //! `IP_RECVORIGDSTADDR`/`IPV6_RECVORIGDSTADDR`; the original destination comes
 //! from the `recvmsg` control message. Each `(source, destination)` pair gets
 //! a connected socket bound to the original destination so replies keep the
-//! original source address.
+//! original source address. A wildcard IPv6 listen address (`[::]:port`) binds
+//! both an IPv6-only socket (`IPV6_V6ONLY=1`) and an IPv4 socket on the same
+//! port so both address families are served; `:port` remains IPv4-only.
 //!
 //! TCP REDIRECT: a plain listener; `SO_ORIGINAL_DST` (IPv4) or
 //! `IP6T_SO_ORIGINAL_DST` (IPv6) recovers the pre-redirect destination.
 //!
+//! `autoFirewall: true` (opt-in, Linux only, wildcard listen address required)
+//! additionally installs nftables/iptables rules and, for TPROXY, policy
+//! routing (fwmark `0x1`, table `100`). The rules intercept both forwarded
+//! traffic and traffic originated by this host while bypassing loopback,
+//! private/special destinations and the configured Hysteria server address.
+//! All generated rules are removed when the listeners are dropped.
+//!
 //! Other platforms compile this module but reject configured transparent
 //! listeners with "not supported on this platform".
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use std::net::SocketAddr;
 
 use crate::{Client, config::ClientConfig};
+
+/// Validate transparent listener configuration without opening sockets or
+/// installing firewall rules.
+///
+/// This is called from [`ClientConfig::normalize`], so `hysteria-r check` and
+/// `Client::new` reject invalid `autoFirewall` setups early. `autoFirewall`
+/// requires a wildcard listen address (`:port`, `0.0.0.0:port`, `[::]:port`)
+/// because the generated rules intercept arbitrary destinations, and is only
+/// supported on Linux.
+pub fn validate(cfg: &ClientConfig) -> Result<()> {
+    let check = |field: &str, listen: &str, auto_firewall: bool| -> Result<()> {
+        let addr = crate::config::listen_addr(listen)?;
+        if auto_firewall {
+            ensure!(
+                addr.ip().is_unspecified(),
+                "{field}.autoFirewall requires a wildcard listen address such as :2500 or [::]:2500"
+            );
+            #[cfg(not(target_os = "linux"))]
+            {
+                bail!("{field}.autoFirewall is only supported on Linux");
+            }
+        }
+        Ok(())
+    };
+    if let Some(t) = &cfg.tcp_tproxy {
+        check("tcpTProxy", &t.listen, t.auto_firewall)?;
+    }
+    if let Some(t) = &cfg.udp_tproxy {
+        check("udpTProxy", &t.listen, t.auto_firewall)?;
+    }
+    if let Some(t) = &cfg.tcp_redirect {
+        check("tcpRedirect", &t.listen, t.auto_firewall)?;
+    }
+    if let (Some(tproxy), Some(redirect)) = (&cfg.tcp_tproxy, &cfg.tcp_redirect)
+        && crate::config::listen_addr(&tproxy.listen)?
+            == crate::config::listen_addr(&redirect.listen)?
+    {
+        bail!("tcpTProxy and tcpRedirect cannot use the same listen address");
+    }
+    Ok(())
+}
 
 /// Bound transparent listeners.
 ///
@@ -32,6 +83,10 @@ pub struct Listeners {
     addresses: Vec<SocketAddr>,
     #[cfg(target_os = "linux")]
     entries: Vec<linux::Entry>,
+    /// Firewall cleanup guards. Dropped after the listener sockets so rules are
+    /// removed when the client stops or the serving task is aborted.
+    #[cfg(target_os = "linux")]
+    firewall: Vec<crate::firewall::Cleanup>,
 }
 
 impl Listeners {
@@ -49,8 +104,13 @@ impl Listeners {
     pub async fn run(self) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
+            let Self {
+                entries,
+                firewall: _firewall,
+                ..
+            } = self;
             let mut tasks = tokio::task::JoinSet::new();
-            for entry in self.entries {
+            for entry in entries {
                 tasks.spawn(entry.run());
             }
             return match tasks.join_next().await {
@@ -70,12 +130,19 @@ impl Listeners {
 ///
 /// Must be called from inside a Tokio runtime. Every configured listener is
 /// bound before this returns, so a failure leaves no partially running
-/// service behind.
+/// service behind. When `autoFirewall` is enabled, firewall rules are installed
+/// only after every listener socket has been bound; any failure rolls back the
+/// rules and sockets already created.
 pub fn bind(client: Client, cfg: &ClientConfig) -> Result<Listeners> {
+    validate(cfg)?;
     #[cfg(target_os = "linux")]
     {
-        let (entries, addresses) = linux::bind(client, cfg)?;
-        Ok(Listeners { addresses, entries })
+        let (entries, addresses, firewall) = linux::bind(client, cfg)?;
+        Ok(Listeners {
+            addresses,
+            entries,
+            firewall,
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -91,13 +158,13 @@ pub fn bind(client: Client, cfg: &ClientConfig) -> Result<Listeners> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use anyhow::{Context, Result};
+    use anyhow::{Context, Result, bail, ensure};
     use bytes::Bytes;
     use std::{
         collections::HashMap,
         io,
         mem::{size_of, zeroed},
-        net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
+        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs},
         os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         time::Duration,
     };
@@ -113,6 +180,7 @@ mod linux {
         Client,
         config::{ClientConfig, listen_addr, seconds},
         datagram::MAX_PACKET,
+        firewall::{self, AutoFirewallSpec, Cleanup, PortUnion, Proto, ServerExclude},
         tcp,
     };
 
@@ -126,7 +194,7 @@ mod linux {
             client: Client,
         },
         UdpTProxy {
-            socket: UdpSocket,
+            sockets: Vec<UdpSocket>,
             client: Client,
             idle: Duration,
         },
@@ -141,10 +209,10 @@ mod linux {
             match self {
                 Self::TcpTProxy { listener, client } => tcp_tproxy(listener, client).await,
                 Self::UdpTProxy {
-                    socket,
+                    sockets,
                     client,
                     idle,
-                } => udp_tproxy(socket, client, idle).await,
+                } => udp_tproxy_multi(sockets, client, idle).await,
                 Self::TcpRedirect { listener, client } => tcp_redirect(listener, client).await,
             }
         }
@@ -153,14 +221,22 @@ mod linux {
     pub(super) fn bind(
         client: Client,
         cfg: &ClientConfig,
-    ) -> Result<(Vec<Entry>, Vec<SocketAddr>)> {
+    ) -> Result<(Vec<Entry>, Vec<SocketAddr>, Vec<Cleanup>)> {
         let mut entries = Vec::new();
         let mut addresses = Vec::new();
+        let mut tproxy_auto: Vec<(Proto, u16, bool, bool)> = Vec::new();
+        let mut redirect_auto: Vec<(u16, bool, bool)> = Vec::new();
+
         if let Some(t) = &cfg.tcp_tproxy {
             let addr = listen_addr(&t.listen)?;
             let listener =
                 tcp_listener(addr, true).with_context(|| format!("binding tcpTProxy on {addr}"))?;
-            addresses.push(listener.local_addr()?);
+            let bound = listener.local_addr()?;
+            addresses.push(bound);
+            if t.auto_firewall {
+                let (v4, v6) = auto_families(addr);
+                tproxy_auto.push((Proto::Tcp, bound.port(), v4, v6));
+            }
             entries.push(Entry::TcpTProxy {
                 listener,
                 client: client.clone(),
@@ -169,11 +245,22 @@ mod linux {
         if let Some(t) = &cfg.udp_tproxy {
             let addr = listen_addr(&t.listen)?;
             let idle = seconds(t.timeout.as_deref(), 60, 1, 86400)?;
-            let socket = udp_tproxy_listener(addr)
+            let sockets = udp_tproxy_listeners(addr)
                 .with_context(|| format!("binding udpTProxy on {addr}"))?;
-            addresses.push(socket.local_addr()?);
+            let port = sockets
+                .first()
+                .context("udpTProxy bound no sockets")?
+                .local_addr()?
+                .port();
+            for socket in &sockets {
+                addresses.push(socket.local_addr()?);
+            }
+            if t.auto_firewall {
+                let (v4, v6) = auto_families(addr);
+                tproxy_auto.push((Proto::Udp, port, v4, v6));
+            }
             entries.push(Entry::UdpTProxy {
-                socket,
+                sockets,
                 client: client.clone(),
                 idle,
             });
@@ -182,10 +269,104 @@ mod linux {
             let addr = listen_addr(&t.listen)?;
             let listener = tcp_listener(addr, false)
                 .with_context(|| format!("binding tcpRedirect on {addr}"))?;
-            addresses.push(listener.local_addr()?);
+            let bound = listener.local_addr()?;
+            addresses.push(bound);
+            if t.auto_firewall {
+                let (v4, v6) = auto_families(addr);
+                redirect_auto.push((bound.port(), v4, v6));
+            }
             entries.push(Entry::TcpRedirect { listener, client });
         }
-        Ok((entries, addresses))
+
+        let mut firewall_guards = Vec::new();
+        if !tproxy_auto.is_empty() || !redirect_auto.is_empty() {
+            let exclude = server_exclusions(cfg)?;
+            let mut tproxy_v4 = false;
+            let mut tproxy_v6 = false;
+            for (_, _, v4, v6) in &tproxy_auto {
+                tproxy_v4 |= *v4;
+                tproxy_v6 |= *v6;
+            }
+            // Policy routing is shared by all TPROXY listeners and must outlive
+            // the per-listener rule guards, so it is pushed last (the Vec drops
+            // guards front-to-back).
+            let policy = if tproxy_v4 || tproxy_v6 {
+                Some(firewall::setup_policy_routing(tproxy_v4, tproxy_v6)?)
+            } else {
+                None
+            };
+            for (proto, port, v4, v6) in &tproxy_auto {
+                firewall_guards.push(firewall::setup_tproxy_auto_firewall(&AutoFirewallSpec {
+                    proto: *proto,
+                    listen_port: *port,
+                    ipv4: *v4,
+                    ipv6: *v6,
+                    exclude: exclude.clone(),
+                })?);
+            }
+            for (port, v4, v6) in &redirect_auto {
+                firewall_guards.push(firewall::setup_redirect_auto_firewall(&AutoFirewallSpec {
+                    proto: Proto::Tcp,
+                    listen_port: *port,
+                    ipv4: *v4,
+                    ipv6: *v6,
+                    exclude: exclude.clone(),
+                })?);
+            }
+            if let Some(policy) = policy {
+                firewall_guards.push(policy);
+            }
+        }
+        Ok((entries, addresses, firewall_guards))
+    }
+
+    /// Address families intercepted by auto-firewall for a listen address.
+    /// `:port` (0.0.0.0) is IPv4-only; `[::]:port` is dual-stack.
+    fn auto_families(addr: SocketAddr) -> (bool, bool) {
+        if addr.is_ipv4() {
+            (true, false)
+        } else if addr.ip().is_unspecified() {
+            (true, true)
+        } else {
+            (false, true)
+        }
+    }
+
+    /// Resolve the Hysteria server destination(s) that auto-firewall rules must
+    /// never intercept. Resolution is done once, before rules are installed.
+    fn server_exclusions(cfg: &ClientConfig) -> Result<ServerExclude> {
+        ensure!(
+            !cfg.server_ports.is_empty(),
+            "autoFirewall cannot determine the server ports (realm server addresses are not supported with autoFirewall)"
+        );
+        let host = cfg
+            .server_host
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        let mut ips: Vec<IpAddr> = Vec::new();
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            ips.push(ip);
+        } else {
+            ensure!(
+                !host.is_empty(),
+                "autoFirewall cannot determine the server address"
+            );
+            let port = cfg.server_ports.first().copied().unwrap_or(443);
+            let resolved = (host, port)
+                .to_socket_addrs()
+                .with_context(|| format!("autoFirewall requires resolving server host `{host}`"))?;
+            for addr in resolved.take(16) {
+                ips.push(addr.ip());
+            }
+            ensure!(
+                !ips.is_empty(),
+                "autoFirewall could not resolve server host `{host}`"
+            );
+        }
+        ips.sort();
+        ips.dedup();
+        let ports = PortUnion::from_ports(cfg.server_ports.iter().copied());
+        Ok(ServerExclude { ips, ports })
     }
 
     fn family(addr: SocketAddr) -> libc::c_int {
@@ -349,7 +530,7 @@ mod linux {
         TcpListener::from_std(listener)
     }
 
-    fn udp_tproxy_listener(addr: SocketAddr) -> io::Result<UdpSocket> {
+    fn udp_tproxy_socket(addr: SocketAddr, v6only: bool) -> io::Result<UdpSocket> {
         let family = family(addr);
         let fd = new_socket(family, libc::SOCK_DGRAM)?;
         let raw = fd.as_raw_fd();
@@ -359,13 +540,31 @@ mod linux {
             set_opt(raw, libc::SOL_IP, libc::IP_RECVORIGDSTADDR, 1)?;
         } else {
             // The kernel's IPv4 TPROXY UDP lookup does not match dual-stack
-            // IPv6 sockets, so `[::]:port` is deliberately IPv6-only here.
-            set_transparent(raw, family, true)?;
+            // IPv6 sockets, so the IPv6 socket is always IPv6-only; a wildcard
+            // `[::]:port` additionally binds an IPv4 socket on the same port.
+            set_transparent(raw, family, v6only)?;
             set_opt(raw, libc::SOL_IPV6, libc::IPV6_RECVORIGDSTADDR, 1)?;
         }
         bind_addr(raw, addr)?;
         let socket = std::net::UdpSocket::from(fd);
         UdpSocket::from_std(socket)
+    }
+
+    /// Bind the UDP TPROXY listener(s) for `addr`.
+    ///
+    /// `[::]:port` binds an IPv6-only socket plus an IPv4 socket on the same
+    /// port (both with `SO_REUSEADDR`), so both address families are served by
+    /// one configuration. `:port` and explicit IPv4 addresses bind IPv4 only;
+    /// explicit IPv6 addresses bind IPv6 only.
+    fn udp_tproxy_listeners(addr: SocketAddr) -> io::Result<Vec<UdpSocket>> {
+        if addr.is_ipv6() && addr.ip().is_unspecified() {
+            let v6 = udp_tproxy_socket(addr, true)?;
+            let port = v6.local_addr()?.port();
+            let v4_addr = SocketAddr::from(([0, 0, 0, 0], port));
+            let v4 = udp_tproxy_socket(v4_addr, true)?;
+            return Ok(vec![v6, v4]);
+        }
+        Ok(vec![udp_tproxy_socket(addr, addr.is_ipv6())?])
     }
 
     /// Connected reply socket for one intercepted UDP pair: bound to the
@@ -495,7 +694,7 @@ mod linux {
         msg.msg_iov = std::ptr::from_mut(&mut iov);
         msg.msg_iovlen = 1;
         msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = size_of_val(control);
+        msg.msg_controllen = size_of_val(control) as _;
         // SAFETY: `msg` references valid writable buffers for the duration of the call.
         let n = unsafe { libc::recvmsg(fd, &mut msg, 0) };
         if n < 0 {
@@ -604,10 +803,10 @@ mod linux {
                         match client.tcp(&target.to_string()).await {
                             Ok(mut tunnel) => {
                                 if let Err(e) = tokio::io::copy_bidirectional(&mut local, &mut tunnel).await {
-                                    eprintln!("TCP TPROXY {peer} -> {target}: {e}");
+                                    crate::log_warn!("TCP TPROXY {peer} -> {target}: {e}");
                                 }
                             }
-                            Err(e) => eprintln!("TCP TPROXY {peer} -> {target}: {e}"),
+                            Err(e) => crate::log_warn!("TCP TPROXY {peer} -> {target}: {e}"),
                         }
                     });
                 }
@@ -627,21 +826,36 @@ mod linux {
                         let target = match original_dst(local.as_raw_fd()) {
                             Ok(addr) => normalize_target(addr),
                             Err(e) => {
-                                eprintln!("TCP redirect {peer}: cannot get original destination: {e}");
+                                crate::log_warn!("TCP redirect {peer}: cannot get original destination: {e}");
                                 return;
                             }
                         };
                         match client.tcp(&target.to_string()).await {
                             Ok(mut tunnel) => {
                                 if let Err(e) = tokio::io::copy_bidirectional(&mut local, &mut tunnel).await {
-                                    eprintln!("TCP redirect {peer} -> {target}: {e}");
+                                    crate::log_warn!("TCP redirect {peer} -> {target}: {e}");
                                 }
                             }
-                            Err(e) => eprintln!("TCP redirect {peer} -> {target}: {e}"),
+                            Err(e) => crate::log_warn!("TCP redirect {peer} -> {target}: {e}"),
                         }
                     });
                 }
             }
+        }
+    }
+
+    async fn udp_tproxy_multi(
+        sockets: Vec<UdpSocket>,
+        client: Client,
+        idle: Duration,
+    ) -> Result<()> {
+        let mut tasks = JoinSet::new();
+        for socket in sockets {
+            tasks.spawn(udp_tproxy(socket, client.clone(), idle));
+        }
+        match tasks.join_next().await {
+            Some(result) => result?,
+            None => bail!("no UDP TPROXY sockets"),
         }
     }
 
@@ -682,7 +896,7 @@ mod linux {
             let (src, dst) = (datagram.src, datagram.dst);
             tasks.spawn(async move {
                 if let Err(e) = udp_session(client, src, dst, target, idle, rx, init).await {
-                    eprintln!("UDP TPROXY {src} -> {dst}: {e}");
+                    crate::log_warn!("UDP TPROXY {src} -> {dst}: {e}");
                 }
             });
         }

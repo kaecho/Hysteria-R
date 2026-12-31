@@ -9,3 +9,6 @@ __pycache__/
 /acme/
 /dist/
 *.log
+/vendor/*/target/
+/tools/__pycache__/
+/tests/fixtures/__pycache__/

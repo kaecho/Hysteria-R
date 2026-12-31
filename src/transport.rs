@@ -4,7 +4,7 @@ use crate::config::{ClientConfig, Quic, ServerConfig, seconds};
 use anyhow::{Result, ensure};
 use quinn::{
     Endpoint, TransportConfig,
-    congestion::{BbrConfig, NewRenoConfig},
+    congestion::{ControllerFactory, NewRenoConfig},
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use rustls::{
@@ -30,16 +30,21 @@ pub enum Congestion {
 fn transport(
     q: &Quic,
     cc: Congestion,
+    bbr_profile: &str,
     client: bool,
     compensate: bool,
+    chrome: bool,
 ) -> Result<Arc<TransportConfig>> {
+    let adaptive: Arc<dyn ControllerFactory + Send + Sync> = match cc {
+        Congestion::Bbr => Arc::new(crate::bbr::Factory::new(crate::bbr::Profile::parse(
+            bbr_profile,
+        )?)),
+        Congestion::Reno => Arc::new(NewRenoConfig::default()),
+    };
     let mut cfg = TransportConfig::default();
     cfg.congestion_controller_factory(Arc::new(crate::bandwidth::Factory {
         compensate,
-        adaptive: match cc {
-            Congestion::Bbr => Arc::new(BbrConfig::default()),
-            Congestion::Reno => Arc::new(NewRenoConfig::default()),
-        },
+        adaptive,
     }));
     let idle = seconds(q.max_idle_timeout.as_deref(), 30, 4, 120)?;
     cfg.max_idle_timeout(Some(idle.try_into()?));
@@ -75,6 +80,9 @@ fn transport(
     );
     cfg.stream_receive_window(stream.try_into()?)
         .receive_window(conn.try_into()?);
+    if chrome {
+        cfg.chrome_parrot();
+    }
     Ok(Arc::new(cfg))
 }
 
@@ -151,6 +159,22 @@ impl ServerCertVerifier for Verifier {
 }
 
 pub fn client_config(c: &ClientConfig) -> Result<quinn::ClientConfig> {
+    client_config_inner(c, None)
+}
+
+/// Build a QUIC client configuration using an explicit ECHConfigList, ignoring
+/// `tls.ech`. Used to retry once after a server advertises fresh retry configs.
+pub fn client_config_with_ech(
+    c: &ClientConfig,
+    ech_config_list: &[u8],
+) -> Result<quinn::ClientConfig> {
+    client_config_inner(c, Some(ech_config_list))
+}
+
+fn client_config_inner(
+    c: &ClientConfig,
+    ech_override: Option<&[u8]>,
+) -> Result<quinn::ClientConfig> {
     let opt = &c.tls;
     let pin = opt.pin_sha256.replace([':', '-', ' '], "");
     let pin = if pin.is_empty() {
@@ -164,20 +188,31 @@ pub fn client_config(c: &ClientConfig) -> Result<quinn::ClientConfig> {
         }
         Some(bytes)
     };
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let chrome = crate::chrome::enabled(c);
+    let provider = if chrome {
+        crate::chrome::tls_provider()
+    } else {
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    };
     let web =
         WebPkiServerVerifier::builder_with_provider(roots(opt.ca.as_deref())?, provider.clone())
             .build()?;
     let builder = rustls::ClientConfig::builder_with_provider(provider);
-    let builder = if opt.ech.is_empty() {
-        builder.with_protocol_versions(&[&rustls::version::TLS13])?
-    } else {
-        let list = crate::config::parse_ech(&opt.ech)?;
+    let ech_list = match ech_override {
+        Some(list) => Some(list.to_vec()),
+        None if opt.ech.is_empty() => None,
+        None => Some(crate::config::parse_ech(&opt.ech)?),
+    };
+    // Note: ECH is configured independently of `tls.insecure`; the latter only
+    // relaxes certificate verification, never ECH enforcement.
+    let builder = if let Some(list) = ech_list {
         let ech = rustls::client::EchConfig::new(
             list.as_slice().into(),
             rustls::crypto::aws_lc_rs::hpke::ALL_SUPPORTED_SUITES,
         )?;
         builder.with_ech(rustls::client::EchMode::Enable(ech))?
+    } else {
+        builder.with_protocol_versions(&[&rustls::version::TLS13])?
     };
     let builder = builder
         .dangerous()
@@ -192,15 +227,22 @@ pub fn client_config(c: &ClientConfig) -> Result<quinn::ClientConfig> {
         builder.with_no_client_auth()
     };
     tls.alpn_protocols = vec![b"h3".to_vec()];
+    if chrome {
+        crate::chrome::apply_tls(&mut tls);
+    }
     let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     cfg.transport_config(transport(
         &c.quic,
         c.congestion.kind,
+        &c.congestion.bbr_profile,
         true,
         !c.bandwidth.disable_loss_compensation,
+        chrome,
     )?);
     Ok(cfg)
 }
+
+pub use crate::ech::ech_retry_configs;
 
 pub fn server_config(c: &ServerConfig) -> Result<quinn::ServerConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -219,11 +261,12 @@ pub fn server_config(c: &ServerConfig) -> Result<quinn::ServerConfig> {
         PrivateKeyDer::from_pem_file(&c.tls.key)?,
     )?;
     tls.alpn_protocols = vec![b"h3".to_vec()];
+    apply_server_ech(c, &mut tls)?;
     finish_server_config(c, tls)
 }
 
 /// Build a QUIC server configuration whose certificate chain is supplied by a
-/// dynamic resolver (used by ACME). mTLS settings still come from `tls`.
+/// dynamic resolver (used by ACME). mTLS and ECH settings still come from `c`.
 pub fn server_config_with_resolver(
     c: &ServerConfig,
     resolver: Arc<dyn rustls::server::ResolvesServerCert>,
@@ -241,7 +284,32 @@ pub fn server_config_with_resolver(
     };
     let mut tls = builder.with_cert_resolver(resolver);
     tls.alpn_protocols = vec![b"h3".to_vec()];
+    apply_server_ech(c, &mut tls)?;
     finish_server_config(c, tls)
+}
+
+/// Load server-side ECH keys from `ech.keyPath`, if configured, and enable
+/// ECH termination for TLS 1.3 handshakes. ACME/resolver-backed servers get
+/// the same treatment via [`server_config_with_resolver`].
+fn apply_server_ech(c: &ServerConfig, tls: &mut rustls::ServerConfig) -> Result<()> {
+    let Some(ech) = &c.ech else {
+        return Ok(());
+    };
+    ensure!(!ech.key_path.as_os_str().is_empty(), "empty ECH key path");
+    let loaded = crate::ech::load_keys(&ech.key_path)?;
+    tls.ech_keys = loaded.keys;
+    tls.ech_hpke_suites = rustls::crypto::aws_lc_rs::hpke::ALL_SUPPORTED_SUITES;
+    Ok(())
+}
+
+/// Return the public ECHConfigList derived from `ech.keyPath`, if ECH is
+/// configured. Useful for startup logging and `check --server`.
+pub fn ech_config_list(c: &ServerConfig) -> Result<Option<Vec<u8>>> {
+    let Some(ech) = &c.ech else {
+        return Ok(None);
+    };
+    ensure!(!ech.key_path.as_os_str().is_empty(), "empty ECH key path");
+    Ok(Some(crate::ech::load_keys(&ech.key_path)?.config_list))
 }
 
 fn finish_server_config(
@@ -252,8 +320,10 @@ fn finish_server_config(
     cfg.transport_config(transport(
         &c.quic,
         c.congestion.kind,
+        &c.congestion.bbr_profile,
         false,
         !c.bandwidth.disable_loss_compensation,
+        false,
     )?);
     Ok(cfg)
 }
@@ -275,7 +345,14 @@ pub fn client_endpoint(
         .map(|(min, max)| {
             crate::hop::HopConfig::new(config.server_ports.clone(), Some(min), Some(max))
         });
-    let mut endpoint = crate::obfs::client_endpoint(bind.parse()?, server, &config.obfs, hop)?;
+    let mut endpoint = crate::obfs::client_endpoint_with_config_and_sockopts(
+        bind.parse()?,
+        server,
+        &config.obfs,
+        hop,
+        crate::chrome::endpoint_config_for(config),
+        &config.quic.sockopts,
+    )?;
     endpoint.set_default_client_config(cfg);
     Ok(endpoint)
 }

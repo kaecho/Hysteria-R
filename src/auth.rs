@@ -1,11 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use http::{HeaderValue, Request, Response};
+use http_body_util::BodyExt;
 use quinn::Connection;
 use subtle::ConstantTimeEq;
 
 use crate::{
     bandwidth::{Bandwidth, Pacer, bounded},
+    masq::{Body as MasqBody, Context as MasqContext},
     wire::padding,
 };
 
@@ -56,7 +58,7 @@ pub async fn login(
     Ok((driver, sender, enabled, Pacer::activate(conn, rate)?))
 }
 
-use crate::config::{Auth, Masquerade};
+use crate::config::Auth;
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
 
@@ -91,16 +93,20 @@ impl Authenticator {
                 cfg.command.clone().context("missing auth.command")?,
             )),
             "http" => {
-                let url = url::Url::parse(&cfg.http.as_ref().context("missing auth.http")?.url)?;
+                let http = cfg.http.as_ref().context("missing auth.http")?;
+                let url = url::Url::parse(&http.url)?;
                 ensure!(
                     matches!(url.scheme(), "http" | "https"),
                     "auth.http expects an HTTP(S) URL"
                 );
-                let client = reqwest::Client::builder()
+                let mut builder = reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(Duration::from_secs(8))
-                    .no_proxy()
-                    .build()?;
+                    .no_proxy();
+                if http.insecure {
+                    builder = builder.danger_accept_invalid_certs(true);
+                }
+                let client = builder.build()?;
                 Ok(Self::Http(client, url))
             }
             _ => bail!("unknown authentication method or missing credentials"),
@@ -173,90 +179,7 @@ impl Authenticator {
     }
 }
 
-pub enum Site {
-    Static(Response<Bytes>),
-    Files(PathBuf),
-}
-impl Site {
-    pub fn new(cfg: Option<&Masquerade>) -> Result<Self> {
-        let Some(c) = cfg else {
-            return Ok(Self::Static(
-                Response::builder().status(404).body(Bytes::new())?,
-            ));
-        };
-        match c.kind.as_str() {
-            "file" => {
-                let dir = c
-                    .file
-                    .as_ref()
-                    .context("missing masquerade.file.dir")?
-                    .dir
-                    .canonicalize()?;
-                ensure!(dir.is_dir(), "invalid masquerade directory");
-                Ok(Self::Files(dir))
-            }
-            "string" => {
-                let page = c.string.as_ref().context("missing masquerade.string")?;
-                let status = page.status_code.unwrap_or(200);
-                ensure!(
-                    (200..=599).contains(&status) && status != OK,
-                    "invalid fallback status"
-                );
-                let mut response = Response::builder().status(status);
-                for (name, value) in &page.headers {
-                    ensure!(
-                        !matches!(
-                            name.to_ascii_lowercase().as_str(),
-                            "transfer-encoding" | "connection" | "content-length"
-                        ),
-                        "invalid fallback header"
-                    );
-                    response = response.header(name, value);
-                }
-                Ok(Self::Static(
-                    response.body(Bytes::copy_from_slice(page.content.as_bytes()))?,
-                ))
-            }
-            _ => bail!("unsupported masquerade type"),
-        }
-    }
-
-    async fn respond(&self, req: &Request<()>) -> Result<Response<Bytes>> {
-        if req.method() == http::Method::CONNECT {
-            return Ok(Response::builder().status(405).body(Bytes::new())?);
-        }
-        match self {
-            Self::Static(r) => Ok(r.clone()),
-            Self::Files(root) => {
-                let decoded =
-                    percent_encoding::percent_decode_str(req.uri().path()).decode_utf8()?;
-                let mut path = root.join(decoded.trim_start_matches('/'));
-                if decoded.ends_with('/') {
-                    path.push("index.html");
-                }
-                let resolved = tokio::fs::canonicalize(path).await?;
-                ensure!(resolved.starts_with(root), "file outside root");
-                let metadata = tokio::fs::metadata(&resolved).await?;
-                ensure!(
-                    metadata.is_file() && metadata.len() <= 8 * 1024 * 1024,
-                    "file unavailable"
-                );
-                let mime = match resolved.extension().and_then(|s| s.to_str()) {
-                    Some("html" | "htm") => "text/html; charset=utf-8",
-                    Some("css") => "text/css",
-                    Some("js") => "text/javascript",
-                    Some("txt") => "text/plain",
-                    Some("jpg" | "jpeg") => "image/jpeg",
-                    Some("png") => "image/png",
-                    _ => "application/octet-stream",
-                };
-                Ok(Response::builder()
-                    .header("content-type", mime)
-                    .body(Bytes::from(tokio::fs::read(resolved).await?))?)
-            }
-        }
-    }
-}
+pub use crate::masq::Site;
 
 use crate::mux::Driver;
 
@@ -321,7 +244,7 @@ pub async fn accept(
             stream.finish().await?;
             return Ok((id, pacer));
         }
-        fallback(site, request, stream).await?;
+        fallback(site, request, stream, Some(conn.remote_address().ip())).await?;
     }
 }
 
@@ -329,15 +252,59 @@ async fn fallback(
     site: &Site,
     request: Request<()>,
     mut stream: h3::server::RequestStream<crate::mux::HttpStream, Bytes>,
+    client_ip: Option<std::net::IpAddr>,
 ) -> Result<()> {
-    let response = match site.respond(&request).await {
-        Ok(r) => r,
-        Err(_) => Response::builder().status(404).body(Bytes::new())?,
+    const MAX_BODY: usize = 8 * 1024 * 1024;
+    let method = request.method().clone();
+    let mut body = Vec::new();
+    if method != http::Method::CONNECT {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), stream.recv_data()).await {
+                Ok(Ok(Some(mut chunk))) => {
+                    let remaining = chunk.remaining();
+                    if body.len() + remaining > MAX_BODY {
+                        bail!("request body too large");
+                    }
+                    while chunk.has_remaining() {
+                        let bytes = chunk.chunk();
+                        body.extend_from_slice(bytes);
+                        let n = bytes.len();
+                        chunk.advance(n);
+                    }
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => return Err(e.into()),
+                Err(_) => bail!("request body timeout"),
+            }
+        }
+    }
+    let ctx = MasqContext {
+        client_ip,
+        scheme: "https",
+        host: request
+            .headers()
+            .get(http::header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .map(str::to_owned),
     };
-    let (head, body) = response.into_parts();
+    let response = match site.respond(&request, Bytes::from(body), &ctx).await {
+        Ok(r) => r,
+        Err(e) => {
+            crate::log_warn!("masquerade fallback error: {e:#}");
+            Response::builder().status(404).body(MasqBody::empty())?
+        }
+    };
+    let (head, mut body) = response.into_parts();
     stream.send_response(Response::from_parts(head, ())).await?;
-    if !body.is_empty() && request.method() != http::Method::HEAD {
-        stream.send_data(body).await?;
+    if method != http::Method::HEAD {
+        while let Some(frame) = body.frame().await {
+            let frame = frame?;
+            if let Ok(data) = frame.into_data()
+                && !data.is_empty()
+            {
+                stream.send_data(data).await?;
+            }
+        }
     }
     stream.finish().await?;
 
@@ -355,7 +322,7 @@ pub async fn serve(driver: &mut Driver, site: &std::sync::Arc<Site>) -> Result<(
                 jobs.spawn(async move{
                     let _=tokio::time::timeout(Duration::from_secs(15),async{
                         let (request,stream)=resolver.resolve_request().await?;
-                        fallback(&site,request,stream).await
+                        fallback(&site,request,stream,None).await
                     }).await;
                 });
             }
@@ -366,7 +333,7 @@ pub async fn serve(driver: &mut Driver, site: &std::sync::Arc<Site>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{FileRoot, HttpAuth};
+    use crate::config::{FileRoot, HttpAuth, Masquerade};
     use std::fs;
 
     #[tokio::test]
@@ -378,13 +345,23 @@ mod tests {
         fs::write(tmp.path().join("secret"), "private")?;
         let site = Site::new(Some(&Masquerade {
             kind: "file".into(),
-            string: None,
             file: Some(FileRoot { dir: root }),
+            ..Default::default()
         }))?;
         let get = |path: &str| Request::get(path).body(()).unwrap();
-        assert_eq!(site.respond(&get("/")).await?.into_body(), "home");
-        assert!(site.respond(&get("/%2e%2e/secret")).await.is_err());
-        assert!(site.respond(&get("/..%2Fsecret")).await.is_err());
+        let ctx = MasqContext::default();
+        let resp = site.respond(&get("/"), Bytes::new(), &ctx).await?;
+        assert_eq!(resp.into_body().collect().await?.to_bytes(), "home");
+        assert!(
+            site.respond(&get("/%2e%2e/secret"), Bytes::new(), &ctx)
+                .await
+                .is_err()
+        );
+        assert!(
+            site.respond(&get("/..%2Fsecret"), Bytes::new(), &ctx)
+                .await
+                .is_err()
+        );
         Ok(())
     }
 
@@ -398,6 +375,7 @@ mod tests {
             kind: "http".into(),
             http: Some(HttpAuth {
                 url: format!("http://{}/auth", http.local_addr()?),
+                ..Default::default()
             }),
             ..Default::default()
         })?;

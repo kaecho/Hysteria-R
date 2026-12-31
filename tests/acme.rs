@@ -3,11 +3,14 @@
 //! The Pebble tests start a private ACME server on ephemeral ports. They are
 //! skipped automatically when neither `PEBBLE_BIN` nor `/tmp/gobin/pebble` and
 //! the Pebble test assets are available.
+//!
+//! DNS-01, wildcard, EAB and multi-process cache tests live in
+//! `tests/acme_dns.rs`.
 
 use anyhow::{Context, Result, bail, ensure};
 use hysteria_r::{
     Client, Server,
-    config::{Acl, Acme, AcmeHttp, AcmeTls, Auth, ClientConfig, ClientTls, ServerConfig},
+    config::{Acl, Acme, AcmeEab, AcmeHttp, AcmeTls, Auth, ClientConfig, ClientTls, ServerConfig},
 };
 use std::{
     fs,
@@ -17,7 +20,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     task::JoinHandle,
     time::{sleep, timeout},
@@ -33,9 +36,26 @@ fn base_acme(cache: &Path) -> Acme {
         listen_host: "127.0.0.1".into(),
         http: AcmeHttp::default(),
         tls: AcmeTls::default(),
+        dns: Default::default(),
+        eab: None,
+        disable_http: false,
+        disable_tls_alpn: false,
+        alt_http_port: None,
+        alt_tls_alpn_port: None,
         insecure: false,
         ca_file: None,
     }
+}
+
+fn dns_acme(cache: &Path) -> Acme {
+    let mut acme = base_acme(cache);
+    acme.kind = "dns".into();
+    acme.domains = vec!["example.test".into(), "*.example.test".into()];
+    acme.dns.name = "cloudflare".into();
+    acme.dns.config = [("cloudflare_api_token".to_string(), "token".to_string())]
+        .into_iter()
+        .collect();
+    acme
 }
 
 fn server_config(acme: Acme) -> ServerConfig {
@@ -52,21 +72,65 @@ fn server_config(acme: Acme) -> ServerConfig {
 }
 
 #[test]
-fn validate_accepts_acme_http_and_tls_configurations() {
+fn validate_accepts_acme_http_tls_dns_and_eab_configurations() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("cache");
 
-    let cfg = server_config(base_acme(&cache));
-    Server::validate(&cfg).expect("HTTP-01 configuration should be valid");
+    Server::validate(&server_config(base_acme(&cache))).expect("HTTP-01 should be valid");
 
     let mut tls = base_acme(&cache);
     tls.kind = "tls".into();
     tls.tls.alt_port = Some(5443);
-    Server::validate(&server_config(tls)).expect("TLS-ALPN-01 configuration should be valid");
+    Server::validate(&server_config(tls)).expect("TLS-ALPN-01 should be valid");
 
-    let mut default_type = base_acme(&cache);
-    default_type.kind = String::new();
-    Server::validate(&server_config(default_type)).expect("empty acme.type defaults to http");
+    // Empty `type` keeps the legacy switches: both HTTP-01 and TLS-ALPN-01 are
+    // enabled by default.
+    let mut legacy = base_acme(&cache);
+    legacy.kind = String::new();
+    legacy.alt_http_port = Some(5002);
+    legacy.alt_tls_alpn_port = Some(5001);
+    Server::validate(&server_config(legacy)).expect("legacy default should be valid");
+
+    let mut legacy_tls = base_acme(&cache);
+    legacy_tls.kind = String::new();
+    legacy_tls.disable_http = true;
+    legacy_tls.alt_tls_alpn_port = Some(5001);
+    Server::validate(&server_config(legacy_tls)).expect("legacy TLS-ALPN-01 should be valid");
+
+    let mut legacy_http = base_acme(&cache);
+    legacy_http.kind = String::new();
+    legacy_http.disable_tls_alpn = true;
+    legacy_http.alt_http_port = Some(5002);
+    Server::validate(&server_config(legacy_http)).expect("legacy HTTP-01 should be valid");
+
+    Server::validate(&server_config(dns_acme(&cache)))
+        .expect("DNS-01 with wildcard should be valid");
+
+    let mut zerossl = base_acme(&cache);
+    zerossl.ca = "zerossl".into();
+    Server::validate(&server_config(zerossl.clone())).expect("ZeroSSL with email should be valid");
+
+    let mut zerossl_zero = base_acme(&cache);
+    zerossl_zero.ca = "zero".into();
+    Server::validate(&server_config(zerossl_zero)).expect("ZeroSSL alias should be valid");
+
+    // Explicit EAB overrides ZeroSSL auto-fetch (and does not require email).
+    let mut explicit = zerossl.clone();
+    explicit.email = String::new();
+    explicit.eab = Some(AcmeEab {
+        kid: "kid-1".into(),
+        hmac_key: "c2VjcmV0".into(),
+    });
+    Server::validate(&server_config(explicit)).expect("explicit EAB should be valid");
+
+    let mut custom_eab = base_acme(&cache);
+    custom_eab.ca = "https://acme.example.test/dir".into();
+    custom_eab.eab = Some(AcmeEab {
+        kid: "kid-1".into(),
+        hmac_key: "c2VjcmV0".into(),
+    });
+    Server::validate(&server_config(custom_eab))
+        .expect("custom CA with explicit EAB should be valid");
 }
 
 #[test]
@@ -90,16 +154,105 @@ fn validate_rejects_invalid_acme_fields() {
         &|acme| acme.domains.clear(),
         "acme.domains must not be empty",
     );
-    reject(&|acme| acme.kind = "dns".into(), "DNS-01 is not supported");
+    reject(&|acme| acme.kind = "dns".into(), "acme.dns.name");
+    reject(
+        &|acme| {
+            acme.kind = "dns".into();
+            acme.dns.name = "cloudflare".into();
+        },
+        "acme.dns.config",
+    );
+    reject(
+        &|acme| {
+            acme.kind = "dns".into();
+            acme.dns.name = "unsupported-provider".into();
+            acme.dns.config = [("key".to_string(), "value".to_string())]
+                .into_iter()
+                .collect();
+        },
+        "unsupported DNS provider",
+    );
+    reject(
+        &|acme| {
+            acme.kind = "dns".into();
+            acme.domains = vec!["example.test".into()];
+            acme.dns.name = "cloudflare".into();
+            acme.dns.config = [
+                ("cloudflare_api_token".to_string(), "token".to_string()),
+                ("wrong_key".to_string(), "value".to_string()),
+            ]
+            .into_iter()
+            .collect();
+        },
+        "not a recognized option",
+    );
     reject(&|acme| acme.kind = "bogus".into(), "acme.type");
-    reject(&|acme| acme.ca = "zerossl".into(), "ZeroSSL");
-    reject(&|acme| acme.ca = "zero".into(), "ZeroSSL");
+    reject(
+        &|acme| {
+            acme.kind = String::new();
+            acme.disable_http = true;
+            acme.disable_tls_alpn = true;
+        },
+        "disableHTTP",
+    );
+    reject(
+        &|acme| {
+            acme.ca = "zerossl".into();
+            acme.email = String::new();
+        },
+        "acme.email",
+    );
+    reject(
+        &|acme| {
+            acme.ca = "zero".into();
+            acme.email = String::new();
+        },
+        "acme.email",
+    );
     reject(&|acme| acme.ca = "bogus".into(), "acme.ca");
     reject(&|acme| acme.ca = "https://".into(), "acme.ca");
+    reject(
+        &|acme| {
+            acme.ca = "https://acme.example.test/dir".into();
+            acme.eab = Some(AcmeEab {
+                kid: "kid".into(),
+                hmac_key: "not base64!".into(),
+            });
+        },
+        "hmacKey",
+    );
+    reject(
+        &|acme| {
+            acme.ca = "https://acme.example.test/dir".into();
+            acme.eab = Some(AcmeEab {
+                kid: " ".into(),
+                hmac_key: "c2VjcmV0".into(),
+            });
+        },
+        "acme.eab.kid",
+    );
     reject(&|acme| acme.http.alt_port = Some(0), "altPort");
     reject(&|acme| acme.tls.alt_port = Some(0), "altPort");
     reject(
         &|acme| acme.domains = vec!["*.example.test".into()],
+        "DNS-01",
+    );
+    reject(
+        &|acme| {
+            acme.kind = "tls".into();
+            acme.domains = vec!["*.example.test".into()];
+        },
+        "DNS-01",
+    );
+    reject(
+        &|acme| {
+            acme.kind = "dns".into();
+            acme.domains = vec!["127.0.0.1".into()];
+            acme.dns.name = "cloudflare".into();
+            acme.dns.config = [("cloudflare_api_token".to_string(), "token".to_string())]
+                .into_iter()
+                .collect();
+        },
         "DNS-01",
     );
     reject(
@@ -148,6 +301,11 @@ fn validate_does_not_contact_the_ca() {
     // a pure configuration check.
     acme.ca = format!("https://127.0.0.1:{}/dir", free_port());
     Server::validate(&server_config(acme)).expect("validation must not contact the CA");
+
+    // ZeroSSL EAB auto-fetch must not happen during validation either.
+    let mut zerossl = base_acme(&dir.path().join("cache"));
+    zerossl.ca = "zerossl".into();
+    Server::validate(&server_config(zerossl)).expect("ZeroSSL validation must not contact the API");
 }
 
 #[test]
@@ -186,6 +344,68 @@ acme:
     assert_eq!(acme.listen_host, "127.0.0.1");
     assert!(acme.insecure);
     assert_eq!(acme.dir.as_deref(), Some(cache.as_path()));
+    Server::validate(&cfg)?;
+    Ok(())
+}
+
+#[test]
+fn yaml_acme_dns_zerossl_eab_and_legacy_fields_deserialize() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("cache");
+    let yaml = format!(
+        r#"
+listen: 127.0.0.1:0
+auth:
+  type: password
+  password: acme-test
+acme:
+  domains:
+    - example.test
+    - "*.example.test"
+  email: admin@example.test
+  ca: zerossl
+  dir: {}
+  type: dns
+  listenHost: 127.0.0.1
+  dns:
+    name: cloudflare
+    config:
+      cloudflare_api_token: cf-token
+      propagation_timeout: 30s
+      resolvers: 127.0.0.1:5353
+  eab:
+    kid: kid-1
+    hmacKey: c2VjcmV0
+  disableHTTP: true
+  disableTLSALPN: false
+  altHTTPPort: 8080
+  altTLSALPNPort: 8443
+  insecure: true
+"#,
+        cache.display()
+    );
+    let path = dir.path().join("server.yaml");
+    fs::write(&path, yaml)?;
+    let cfg: ServerConfig = hysteria_r::config::load(&path)?;
+    let acme = cfg.acme.as_ref().context("acme section missing")?;
+    assert_eq!(acme.kind, "dns");
+    assert_eq!(acme.ca, "zerossl");
+    assert_eq!(acme.domains, ["example.test", "*.example.test"]);
+    assert_eq!(acme.dns.name, "cloudflare");
+    assert_eq!(
+        acme.dns
+            .config
+            .get("cloudflare_api_token")
+            .map(String::as_str),
+        Some("cf-token")
+    );
+    let eab = acme.eab.as_ref().context("eab section missing")?;
+    assert_eq!(eab.kid, "kid-1");
+    assert_eq!(eab.hmac_key, "c2VjcmV0");
+    assert!(acme.disable_http);
+    assert!(!acme.disable_tls_alpn);
+    assert_eq!(acme.alt_http_port, Some(8080));
+    assert_eq!(acme.alt_tls_alpn_port, Some(8443));
     Server::validate(&cfg)?;
     Ok(())
 }
@@ -232,6 +452,50 @@ acme:
     Ok(())
 }
 
+#[test]
+fn cli_check_server_accepts_dns_wildcard_config_without_network() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("cache");
+    let yaml = format!(
+        r#"
+listen: 127.0.0.1:0
+auth:
+  type: password
+  password: acme-test
+acme:
+  domains: [example.test, "*.example.test"]
+  email: admin@example.test
+  ca: zerossl
+  dir: {}
+  type: dns
+  dns:
+    name: webhook
+    config:
+      webhook_url: http://127.0.0.1:9/hook
+"#,
+        cache.display()
+    );
+    let path = dir.path().join("server.yaml");
+    fs::write(&path, yaml)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hysteria-r"))
+        .args([
+            "-c",
+            path.to_str().context("config path")?,
+            "check",
+            "--server",
+        ])
+        .output()
+        .context("running hysteria-r check --server")?;
+    ensure!(
+        output.status.success(),
+        "check --server failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("configuration valid"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn bind_fails_when_challenge_port_is_busy() -> Result<()> {
     let _ports = PORT_TESTS.lock().await;
@@ -254,31 +518,41 @@ async fn bind_fails_when_challenge_port_is_busy() -> Result<()> {
 }
 
 #[tokio::test]
-async fn bind_starts_without_waiting_for_an_unreachable_ca() -> Result<()> {
+async fn bind_fails_clearly_when_ca_is_unreachable() -> Result<()> {
     let _ports = PORT_TESTS.lock().await;
     let dir = tempfile::tempdir()?;
-    let mut last_error = None;
-    for _ in 0..10 {
-        let mut acme = base_acme(&dir.path().join("cache"));
-        acme.ca = format!("https://127.0.0.1:{}/dir", free_port());
-        acme.http.alt_port = Some(free_port());
-        match timeout(Duration::from_secs(5), Server::bind(server_config(acme))).await {
-            Ok(Ok(server)) => {
-                let _ = server.local_addr()?;
-                // Dropping the server stops the background ACME tasks.
-                drop(server);
-                return Ok(());
-            }
-            Ok(Err(error)) if format!("{error:#}").contains("Address already in use") => {
-                last_error = Some(error);
-                sleep(Duration::from_millis(50)).await;
-            }
-            Ok(Err(error)) => return Err(error).context("Server::bind failed"),
-            Err(_) => bail!("Server::bind waited for the CA"),
-        }
-    }
-    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("could not bind a free challenge port")))
-        .context("Server::bind failed after retries")
+    let cache = dir.path().join("cache");
+    let mut acme = base_acme(&cache);
+    // Nothing listens on this port; initial issuance must fail clearly instead
+    // of reporting the server ready without a certificate.
+    acme.ca = format!("https://127.0.0.1:{}/dir", free_port());
+    acme.http.alt_port = Some(free_port());
+    let started = tokio::time::Instant::now();
+    let error = timeout(Duration::from_secs(15), Server::bind(server_config(acme)))
+        .await
+        .context("Server::bind waited too long for an unreachable CA")?
+        .err()
+        .context("bind should fail when the CA is unreachable")?;
+    let elapsed = started.elapsed();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("acme:") && message.contains("ACME account"),
+        "unexpected error: {message}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "bind took too long to fail: {elapsed:?}"
+    );
+    assert!(
+        !fs::read_dir(&cache)
+            .map(|entries| entries.flatten().any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("cached_cert_")))
+            .unwrap_or(false),
+        "no certificate should be cached after a failed bind"
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -569,21 +843,6 @@ fn client_config(addr: SocketAddr, sni: &str, ca: &Path) -> ClientConfig {
     }
 }
 
-async fn connect_client(cfg: &ClientConfig, wait: Duration) -> Result<Client> {
-    let deadline = tokio::time::Instant::now() + wait;
-    loop {
-        match Client::new(cfg.clone()).await {
-            Ok(client) => return Ok(client),
-            Err(error) => {
-                if tokio::time::Instant::now() >= deadline {
-                    bail!("client could not connect within {wait:?}: {error:#}");
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
-        }
-    }
-}
-
 async fn echo_server() -> Result<(SocketAddr, JoinHandle<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -608,25 +867,22 @@ async fn echo_server() -> Result<(SocketAddr, JoinHandle<()>)> {
     Ok((addr, task))
 }
 
-async fn wait_for_cached_cert(cache: &Path, wait: Duration) -> Result<PathBuf> {
-    let deadline = tokio::time::Instant::now() + wait;
-    loop {
-        if let Ok(entries) = fs::read_dir(cache) {
-            for entry in entries.flatten() {
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("cached_cert_")
-                {
-                    return Ok(entry.path());
-                }
-            }
+/// Look up the certificate cache file written by the ACME engine. `Server::bind`
+/// only returns after the first certificate is deployed, so this must succeed
+/// immediately after bind for both new issuance and cache hits.
+fn cached_cert(cache: &Path) -> Result<PathBuf> {
+    let entries =
+        fs::read_dir(cache).with_context(|| format!("reading cache {}", cache.display()))?;
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("cached_cert_")
+        {
+            return Ok(entry.path());
         }
-        if tokio::time::Instant::now() >= deadline {
-            bail!("no cached certificate appeared in {}", cache.display());
-        }
-        sleep(Duration::from_millis(50)).await;
     }
+    bail!("no cached certificate in {}", cache.display())
 }
 
 fn pebble_server_config(
@@ -693,13 +949,15 @@ async fn pebble_http01_always_valid_issues_certificate_and_serves_quic() -> Resu
         true,
     );
     let (addr, run) = start_server(cfg).await?;
-    // Waiting for the cache file also guarantees the resolver has deployed the
-    // certificate before the first QUIC handshake.
-    let cached = wait_for_cached_cert(&cache, Duration::from_secs(20)).await?;
+    // First issuance is synchronous: the certificate must already be cached and
+    // deployed the moment bind returns, so the first QUIC handshake succeeds.
+    let cached = cached_cert(&cache)?;
     assert!(cached.exists());
     let root = pebble.root_cert();
     let client_cfg = client_config(addr, "www.example.test", &root);
-    let client = connect_client(&client_cfg, Duration::from_secs(5)).await?;
+    let client = Client::new(client_cfg)
+        .await
+        .context("client could not connect immediately after Server::bind")?;
 
     let rtt = client.rtt().await?;
     assert!(rtt < Duration::from_secs(5), "unexpected RTT {rtt:?}");
@@ -755,11 +1013,13 @@ async fn pebble_http01_real_validation_and_cache_reuse() -> Result<()> {
         false,
     );
     let (addr, run) = start_server(cfg.clone()).await?;
-    let cached = wait_for_cached_cert(&cache, Duration::from_secs(20)).await?;
+    let cached = cached_cert(&cache)?;
     assert!(cached.exists());
     let root = pebble.root_cert();
     let client_cfg = client_config(addr, "127.0.0.1", &root);
-    let client = connect_client(&client_cfg, Duration::from_secs(5)).await?;
+    let client = Client::new(client_cfg.clone())
+        .await
+        .context("client could not connect immediately after Server::bind")?;
     let _ = client.rtt().await?;
 
     // Pebble's VA actually fetched the challenge from our HTTP-01 listener:
@@ -786,8 +1046,8 @@ async fn pebble_http01_real_validation_and_cache_reuse() -> Result<()> {
     drop(client);
     run.stop().await;
 
-    // Restart with the same cache directory: the cached certificate must be
-    // deployed without creating a new ACME order.
+    // Restart with the same cache directory: bind returns immediately with the
+    // cached certificate and no new ACME order is created.
     let mut second = None;
     let mut last_error = None;
     for _ in 0..50 {
@@ -810,17 +1070,18 @@ async fn pebble_http01_real_validation_and_cache_reuse() -> Result<()> {
     })?;
     let addr = server.local_addr()?;
     let run = RunningServer::new(server);
-    // Give the state task a moment to load and deploy the cached certificate.
-    sleep(Duration::from_millis(250)).await;
-    let client_cfg = client_config(addr, "127.0.0.1", &root);
-    let client = connect_client(&client_cfg, Duration::from_secs(5)).await?;
-    let _ = client.rtt().await?;
+    assert!(cached.exists(), "cached certificate disappeared on restart");
     assert_eq!(
         pebble.order_count(),
         orders_before,
         "restart created a new ACME order instead of reusing the cached certificate:\n{}",
         pebble.log()
     );
+    let client_cfg = client_config(addr, "127.0.0.1", &root);
+    let client = Client::new(client_cfg)
+        .await
+        .context("client could not connect immediately after cache-hit bind")?;
+    let _ = client.rtt().await?;
 
     drop(client);
     run.stop().await;
@@ -839,11 +1100,13 @@ async fn pebble_tls_alpn01_real_validation_issues_certificate() -> Result<()> {
     let minica = pebble.minica();
     let cfg = pebble_server_config(&["127.0.0.1"], "tls", &pebble, &cache, Some(&minica), false);
     let (addr, run) = start_server(cfg).await?;
-    let cached = wait_for_cached_cert(&cache, Duration::from_secs(20)).await?;
+    let cached = cached_cert(&cache)?;
     assert!(cached.exists());
     let root = pebble.root_cert();
     let client_cfg = client_config(addr, "127.0.0.1", &root);
-    let client = connect_client(&client_cfg, Duration::from_secs(5)).await?;
+    let client = Client::new(client_cfg)
+        .await
+        .context("client could not connect immediately after Server::bind")?;
     let _ = client.rtt().await?;
 
     let log = pebble.log();
@@ -863,5 +1126,147 @@ async fn pebble_tls_alpn01_real_validation_issues_certificate() -> Result<()> {
 
     drop(client);
     run.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pebble_legacy_default_mode_issues_certificate() -> Result<()> {
+    let Some((bin, test_dir)) = skip_without_pebble() else {
+        return Ok(());
+    };
+    let _ports = PORT_TESTS.lock().await;
+    let pebble = Pebble::start(&bin, &test_dir, false).await?;
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("cache");
+    let minica = pebble.minica();
+    // Empty `type` is upstream's legacy compatibility mode: both HTTP-01 and
+    // TLS-ALPN-01 are enabled unless disableHTTP/disableTLSALPN say otherwise,
+    // and altHTTPPort/altTLSALPNPort select the listeners.
+    let mut acme = base_acme(&cache);
+    acme.domains = vec!["127.0.0.1".into()];
+    acme.ca = pebble.directory_url();
+    acme.kind = String::new();
+    acme.alt_http_port = Some(pebble.http_port);
+    acme.alt_tls_alpn_port = Some(pebble.tls_port);
+    acme.ca_file = Some(minica);
+    let cfg = ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        auth: Auth {
+            kind: "password".into(),
+            password: "acme-test".into(),
+            ..Default::default()
+        },
+        acme: Some(acme),
+        ..Default::default()
+    };
+    let (addr, run) = start_server(cfg).await?;
+    let cached = cached_cert(&cache)?;
+    assert!(cached.exists());
+    let root = pebble.root_cert();
+    let client = Client::new(client_config(addr, "127.0.0.1", &root))
+        .await
+        .context("client could not connect immediately in legacy mode")?;
+    let _ = client.rtt().await?;
+    let log = pebble.log();
+    assert!(log.contains("Issued certificate"), "{log}");
+    assert!(log.contains("set VALID by completed challenge"), "{log}");
+    assert!(
+        !log.contains("PEBBLE_VA_ALWAYS_VALID is enabled"),
+        "real validation was unexpectedly skipped:\n{log}"
+    );
+
+    drop(client);
+    run.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_reports_server_ready_only_after_certificate_is_available() -> Result<()> {
+    let Some((bin, test_dir)) = skip_without_pebble() else {
+        return Ok(());
+    };
+    let _ports = PORT_TESTS.lock().await;
+    let pebble = Pebble::start(&bin, &test_dir, false).await?;
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("cache");
+    let minica = pebble.minica();
+    let yaml = format!(
+        r#"
+listen: 127.0.0.1:0
+auth:
+  type: password
+  password: acme-test
+acme:
+  domains: [127.0.0.1]
+  email: admin@example.test
+  ca: {}
+  dir: {}
+  type: http
+  listenHost: 127.0.0.1
+  http:
+    altPort: {}
+  caFile: {}
+"#,
+        pebble.directory_url(),
+        cache.display(),
+        pebble.http_port,
+        minica.display()
+    );
+    let path = dir.path().join("server.yaml");
+    fs::write(&path, yaml)?;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hysteria-r"))
+        .args(["-c", path.to_str().context("config path")?, "server"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("spawning hysteria-r server")?;
+    let stderr = child.stderr.take().context("server stderr missing")?;
+    let mut lines = BufReader::new(stderr).lines();
+    let mut log = String::new();
+    let mut ready_addr: Option<SocketAddr> = None;
+    let wait_ready = async {
+        while let Some(line) = lines.next_line().await? {
+            log.push_str(&line);
+            log.push('\n');
+            if let Some(position) = line.find("server ready ") {
+                ready_addr = line[position + "server ready ".len()..]
+                    .trim()
+                    .parse::<SocketAddr>()
+                    .ok();
+                break;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    match timeout(Duration::from_secs(20), wait_ready).await {
+        Ok(result) => result?,
+        Err(_) => bail!(
+            "server binary did not report readiness in time; output:\n{log}\npebble log:\n{}",
+            pebble.log_tail()
+        ),
+    }
+    let addr = ready_addr.with_context(|| format!("no ready address in server output:\n{log}"))?;
+    // Keep draining stderr so later log writes cannot fail with EPIPE.
+    let drain = tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    assert!(
+        log.contains("acme: obtained certificate"),
+        "certificate was not obtained before readiness:\n{log}"
+    );
+    assert!(
+        cached_cert(&cache).is_ok(),
+        "certificate cache missing when server reported ready:\n{log}"
+    );
+    // Connect on the first attempt, without any retry loop.
+    let root = pebble.root_cert();
+    let client = Client::new(client_config(addr, "127.0.0.1", &root))
+        .await
+        .context("client could not connect immediately after `server ready`")?;
+    let _ = client.rtt().await?;
+    drop(client);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    drain.abort();
     Ok(())
 }

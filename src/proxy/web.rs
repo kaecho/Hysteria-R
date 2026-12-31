@@ -10,55 +10,322 @@ use http_body_util::{BodyExt, Either, Empty};
 use hyper::{
     body::{Body, Incoming},
     service::service_fn,
+    upgrade::OnUpgrade,
 };
-use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::{io, net::TcpStream, sync::mpsc};
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo, TokioTimer},
+    server::conn::auto,
+};
+use tokio::{io, net::TcpStream, sync::mpsc, task::JoinSet};
 
 use super::{Client, HANDSHAKE, Proxy, domain, needs_auth, valid};
+use crate::Tunnel;
 
 const MAX_BUFFER: usize = 32 * 1024;
 const RESPONSE_IDLE: Duration = Duration::from_secs(60);
+const H2_STREAMS: u32 = 256;
 type Reply = Response<Either<Empty<Bytes>, Incoming>>;
 
+enum Forwarded {
+    Response(Reply),
+    Upgrade {
+        response: Response<Incoming>,
+        origin: OnUpgrade,
+    },
+}
+
+enum Pending {
+    Connect {
+        upgrade: OnUpgrade,
+        remote: Tunnel,
+        h2: bool,
+    },
+    Upgrade {
+        client: OnUpgrade,
+        origin: OnUpgrade,
+        h2: bool,
+    },
+}
+
+impl Pending {
+    fn is_h2(&self) -> bool {
+        match self {
+            Pending::Connect { h2, .. } | Pending::Upgrade { h2, .. } => *h2,
+        }
+    }
+}
+
+/// Serve one accepted local proxy connection. HTTP/1.1 and HTTP/2 (h2c prior
+/// knowledge) share the plain TCP listener; the auto builder detects the
+/// protocol from the first bytes without affecting the SOCKS5 peek in
+/// [`super::serve`].
 pub(super) async fn handle(socket: TcpStream, client: &Client, cfg: &Proxy) -> Result<()> {
-    let (tx, mut rx) = mpsc::channel(1);
-    let service = service_fn(|mut req: Request<Incoming>| async {
-        if !authenticated(req.headers(), cfg) {
-            let mut response = empty(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
-            response
-                .headers_mut()
-                .insert(header::PROXY_AUTHENTICATE, challenge(cfg));
-            return Ok::<_, Infallible>(response);
-        }
-        let Ok(target) = prepare(&mut req) else {
-            return Ok(empty(StatusCode::BAD_REQUEST));
-        };
-        let Ok(remote) = client.tcp(&target).await else {
-            return Ok(empty(StatusCode::BAD_GATEWAY));
-        };
-        if req.method() == Method::CONNECT {
-            // Return the tunnel to the connection owner so it counts against the
-            // listener's connection limit for the full lifetime of the upgrade.
-            if tx.try_send((hyper::upgrade::on(req), remote)).is_err() {
-                return Ok(empty(StatusCode::BAD_GATEWAY));
-            }
-            return Ok(empty(StatusCode::OK));
-        }
-        Ok(forward(req, remote)
-            .await
-            .unwrap_or_else(|_| empty(StatusCode::BAD_GATEWAY)))
+    let (tx, mut rx) = mpsc::channel(64);
+    // The auto builder requires a `'static` service future, so own shared state.
+    let client = client.clone();
+    let cfg = std::sync::Arc::new(cfg.clone());
+    let tx = tx.clone();
+    let service = service_fn(move |req| {
+        let client = client.clone();
+        let cfg = cfg.clone();
+        let tx = tx.clone();
+        async move { dispatch(req, &client, &cfg, &tx).await }
     });
-    hyper::server::conn::http1::Builder::new()
+    let mut builder = auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(HANDSHAKE)
-        .max_header_size(MAX_BUFFER)
-        .max_buf_size(MAX_BUFFER)
-        .serve_connection(TokioIo::new(socket), service)
-        .with_upgrades()
-        .await?;
-    if let Ok((upgrade, mut remote)) = rx.try_recv() {
-        // Hyper's upgraded stream includes bytes read beyond the CONNECT headers.
-        io::copy_bidirectional(&mut TokioIo::new(upgrade.await?), &mut remote).await?;
+        .max_headers(100)
+        .max_buf_size(MAX_BUFFER);
+    builder
+        .http2()
+        .timer(TokioTimer::new())
+        .max_header_list_size(MAX_BUFFER as u32)
+        .max_concurrent_streams(H2_STREAMS)
+        .enable_connect_protocol();
+    let conn = builder.serve_connection_with_upgrades(TokioIo::new(socket), service);
+    tokio::pin!(conn);
+    // HTTP/2 keeps the connection alive for other streams after a CONNECT
+    // response, so h2 tunnels are bridged concurrently with the connection
+    // future. HTTP/1.1 hands the whole connection over on upgrade, so its
+    // single pending tunnel is bridged after the connection future finishes.
+    let mut bridges = JoinSet::new();
+    let mut h1_pending = None;
+    let result = loop {
+        tokio::select! {
+            result = conn.as_mut() => break result,
+            Some(pending) = rx.recv() => {
+                if pending.is_h2() {
+                    bridges.spawn(bridge(pending));
+                } else {
+                    h1_pending = Some(pending);
+                }
+            }
+            Some(done) = bridges.join_next(), if !bridges.is_empty() => {
+                let _ = done;
+            }
+        }
+    };
+    while let Ok(pending) = rx.try_recv() {
+        if pending.is_h2() {
+            bridges.spawn(bridge(pending));
+        } else if h1_pending.is_none() {
+            h1_pending = Some(pending);
+        }
+    }
+    if result.is_ok()
+        && let Some(pending) = h1_pending
+    {
+        bridge(pending).await?;
+    }
+    while bridges.join_next().await.is_some() {}
+    result.map_err(|error| anyhow::anyhow!("proxy connection error: {error}"))
+}
+
+async fn dispatch(
+    mut req: Request<Incoming>,
+    client: &Client,
+    cfg: &Proxy,
+    tx: &mpsc::Sender<Pending>,
+) -> Result<Reply, Infallible> {
+    if !authenticated(req.headers(), cfg) {
+        let mut response = empty(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
+        response
+            .headers_mut()
+            .insert(header::PROXY_AUTHENTICATE, challenge(cfg));
+        return Ok(response);
+    }
+    if req.method() == Method::CONNECT && req.extensions().get::<hyper::ext::Protocol>().is_some() {
+        return Ok(extended_connect(req, client, tx).await);
+    }
+    let h2 = req.version() == Version::HTTP_2;
+    let Ok(prepared) = prepare(&mut req) else {
+        return Ok(empty(StatusCode::BAD_REQUEST));
+    };
+    let Ok(remote) = client.tcp(&prepared.target).await else {
+        return Ok(empty(StatusCode::BAD_GATEWAY));
+    };
+    if req.method() == Method::CONNECT {
+        // Return the tunnel to the connection owner: HTTP/1.1 keeps the
+        // listener task alive for the tunnel lifetime, while HTTP/2 bridges
+        // streams concurrently with the multiplexed connection.
+        let pending = Pending::Connect {
+            upgrade: hyper::upgrade::on(req),
+            remote,
+            h2,
+        };
+        if tx.send(pending).await.is_err() {
+            return Ok(empty(StatusCode::BAD_GATEWAY));
+        }
+        return Ok(empty(StatusCode::OK));
+    }
+    // For an HTTP/1.1 upgrade request, hyper registered an OnUpgrade pending
+    // while parsing the headers. Grab it before the request is consumed.
+    let client_upgrade = prepared.upgrade.then(|| hyper::upgrade::on(&mut req));
+    match forward(req, remote, prepared.upgrade).await {
+        Ok(Forwarded::Response(response)) => Ok(response),
+        Ok(Forwarded::Upgrade { response, origin }) => {
+            let Some(client) = client_upgrade else {
+                return Ok(empty(StatusCode::BAD_GATEWAY));
+            };
+            let Ok(reply) = switching_protocols(&response) else {
+                return Ok(empty(StatusCode::BAD_GATEWAY));
+            };
+            let pending = Pending::Upgrade { client, origin, h2 };
+            if tx.send(pending).await.is_err() {
+                return Ok(empty(StatusCode::BAD_GATEWAY));
+            }
+            Ok(reply)
+        }
+        Err(_) => Ok(empty(StatusCode::BAD_GATEWAY)),
+    }
+}
+
+/// Relay an HTTP/2 extended CONNECT (RFC 8441) as an HTTP/1.1 Upgrade to the
+/// origin. Only `websocket` over plain `http` can be mapped; the h2 client
+/// receives a 200 response (not a 101) and the two upgraded streams are
+/// bridged as raw bytes.
+async fn extended_connect(
+    mut req: Request<Incoming>,
+    client: &Client,
+    tx: &mpsc::Sender<Pending>,
+) -> Reply {
+    let protocol = req
+        .extensions()
+        .get::<hyper::ext::Protocol>()
+        .map(|protocol| protocol.as_str().to_owned())
+        .unwrap_or_default();
+    if !protocol.eq_ignore_ascii_case("websocket") {
+        return empty(StatusCode::NOT_IMPLEMENTED);
+    }
+    let Ok((target, outbound)) = extended_upgrade(&req) else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let Ok(remote) = client.tcp(&target).await else {
+        return empty(StatusCode::BAD_GATEWAY);
+    };
+    let client_upgrade = hyper::upgrade::on(&mut req);
+    match forward(outbound, remote, true).await {
+        Ok(Forwarded::Upgrade { response, origin }) => {
+            let Ok(reply) = extended_accept(&response) else {
+                return empty(StatusCode::BAD_GATEWAY);
+            };
+            let pending = Pending::Upgrade {
+                client: client_upgrade,
+                origin,
+                h2: true,
+            };
+            if tx.send(pending).await.is_err() {
+                return empty(StatusCode::BAD_GATEWAY);
+            }
+            reply
+        }
+        // A 2xx response other than 101 would look like a successful CONNECT
+        // to the h2 client even though the origin never switched protocols.
+        Ok(Forwarded::Response(response)) if response.status().is_success() => {
+            empty(StatusCode::BAD_GATEWAY)
+        }
+        Ok(Forwarded::Response(response)) => response,
+        Err(_) => empty(StatusCode::BAD_GATEWAY),
+    }
+}
+
+/// Validate an extended CONNECT target and build the equivalent HTTP/1.1
+/// WebSocket upgrade request for the origin.
+fn extended_upgrade<B>(req: &Request<B>) -> Result<(String, Request<Empty<Bytes>>)> {
+    let uri = req.uri();
+    ensure!(
+        uri.scheme_str() == Some("http"),
+        "extended CONNECT requires the http scheme"
+    );
+    let authority = uri.authority().context("missing authority")?;
+    let host = authority.host();
+    let v6 = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .is_some_and(|s| s.parse::<Ipv6Addr>().is_ok());
+    ensure!(
+        !authority.as_str().contains('@') && (domain(host) || v6),
+        "invalid host"
+    );
+    let port = match authority.port_u16() {
+        Some(port) if port != 0 => port,
+        None if authority.as_str() == host => 80,
+        _ => anyhow::bail!("invalid port"),
+    };
+    let path = uri.path_and_query().context("missing path")?.clone();
+    ensure!(
+        !req.headers().contains_key(header::TRANSFER_ENCODING)
+            && req
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .is_none_or(|value| value == "0"),
+        "unexpected extended CONNECT body"
+    );
+    let mut outbound = Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .version(Version::HTTP_11)
+        .body(Empty::new())?;
+    let headers = outbound.headers_mut();
+    for (name, value) in req.headers() {
+        if hop_by_hop(name) || name == header::HOST || name == header::PROXY_AUTHORIZATION {
+            continue;
+        }
+        headers.append(name.clone(), value.clone());
+    }
+    headers.insert(header::HOST, HeaderValue::from_str(authority.as_str())?);
+    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    Ok((format!("{host}:{port}"), outbound))
+}
+
+/// Convert the origin's 101 response to the 200 response expected by an
+/// extended CONNECT client, keeping negotiated WebSocket headers.
+fn extended_accept<B>(response: &Response<B>) -> Result<Reply> {
+    ensure!(
+        has_connection_token(response.headers(), "upgrade"),
+        "101 response without Connection: upgrade"
+    );
+    let websocket = response
+        .headers()
+        .get_all(header::UPGRADE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|list| list.split(','))
+        .any(|protocol| protocol.trim().eq_ignore_ascii_case("websocket"));
+    ensure!(websocket, "101 response without Upgrade: websocket");
+    let nominated = connection_tokens(response.headers())?;
+    let mut reply = Response::new(Either::Left(Empty::new()));
+    *reply.status_mut() = StatusCode::OK;
+    for (name, value) in response.headers() {
+        if hop_by_hop(name) || nominated.contains(name) || name == "sec-websocket-accept" {
+            continue;
+        }
+        reply.headers_mut().append(name.clone(), value.clone());
+    }
+    Ok(reply)
+}
+
+/// Bridge the two sides of a CONNECT tunnel or a 101 Switching Protocols
+/// upgrade until either side closes.
+async fn bridge(pending: Pending) -> Result<()> {
+    match pending {
+        Pending::Connect {
+            upgrade,
+            mut remote,
+            ..
+        } => {
+            // Hyper's upgraded stream includes bytes read beyond the headers.
+            let mut client = TokioIo::new(upgrade.await?);
+            io::copy_bidirectional(&mut client, &mut remote).await?;
+        }
+        Pending::Upgrade { client, origin, .. } => {
+            let mut client = TokioIo::new(client.await?);
+            let mut origin = TokioIo::new(origin.await?);
+            io::copy_bidirectional(&mut client, &mut origin).await?;
+        }
     }
     Ok(())
 }
@@ -74,10 +341,11 @@ fn empty(status: StatusCode) -> Reply {
     response
 }
 
-async fn forward(
-    mut req: Request<Incoming>,
-    remote: impl io::AsyncRead + io::AsyncWrite + Send + Unpin + 'static,
-) -> Result<Reply> {
+async fn forward<B>(mut req: Request<B>, remote: Tunnel, upgrade: bool) -> Result<Forwarded>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     // One origin connection per request. Hyper decodes the incoming body and
     // frames it again on the other connection without buffering entire uploads.
     // map_frame does not propagate the length hint. Restore the parsed length
@@ -101,7 +369,12 @@ async fn forward(
         .max_buf_size(MAX_BUFFER)
         .handshake(TokioIo::new(remote))
         .await?;
-    tokio::spawn(conn);
+    if upgrade {
+        // A 101 response hands the origin connection to the upgrade future.
+        tokio::spawn(conn.with_upgrades());
+    } else {
+        tokio::spawn(conn);
+    }
     // Long uploads can keep making progress. Once the last chunk is sent,
     // the origin has one idle interval to complete the response headers.
     let response = sender.send_request(req);
@@ -110,15 +383,52 @@ async fn forward(
         tokio::select! {
             result = &mut response => break result?,
             Some(()) = upload.recv() => {},
-            _ = tokio::time::sleep(RESPONSE_IDLE) => return Ok(empty(StatusCode::GATEWAY_TIMEOUT)),
+            _ = tokio::time::sleep(RESPONSE_IDLE) => {
+                return Ok(Forwarded::Response(empty(StatusCode::GATEWAY_TIMEOUT)));
+            }
         }
     };
-    ensure!(
-        response.status() != StatusCode::SWITCHING_PROTOCOLS,
-        "unexpected upgrade"
-    );
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        ensure!(upgrade, "unexpected upgrade");
+        let origin = hyper::upgrade::on(&mut response);
+        return Ok(Forwarded::Upgrade { response, origin });
+    }
     clean(response.headers_mut())?;
-    Ok(response.map(Either::Right))
+    Ok(Forwarded::Response(response.map(Either::Right)))
+}
+
+/// Validate an origin 101 response and rebuild it for the local client,
+/// preserving end-to-end headers and the negotiated protocol.
+fn switching_protocols<B>(response: &Response<B>) -> Result<Reply> {
+    ensure!(
+        has_connection_token(response.headers(), "upgrade"),
+        "101 response without Connection: upgrade"
+    );
+    let upgrades: Vec<HeaderValue> = response
+        .headers()
+        .get_all(header::UPGRADE)
+        .iter()
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .collect();
+    ensure!(!upgrades.is_empty(), "101 response without Upgrade");
+    let nominated = connection_tokens(response.headers())?;
+    let mut reply = Response::new(Either::Left(Empty::new()));
+    *reply.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    *reply.version_mut() = Version::HTTP_11;
+    for (name, value) in response.headers() {
+        if hop_by_hop(name) || nominated.contains(name) {
+            continue;
+        }
+        reply.headers_mut().append(name.clone(), value.clone());
+    }
+    let headers = reply.headers_mut();
+    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    for value in upgrades {
+        headers.append(header::UPGRADE, value);
+    }
+    headers.remove(header::CONTENT_LENGTH);
+    Ok(reply)
 }
 
 fn authenticated(headers: &HeaderMap, cfg: &Proxy) -> bool {
@@ -156,9 +466,15 @@ fn challenge(cfg: &Proxy) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("Basic realm=\"Hysteria\""))
 }
 
-fn prepare<T>(req: &mut Request<T>) -> Result<String> {
+struct Prepared {
+    target: String,
+    upgrade: bool,
+}
+
+fn prepare<T>(req: &mut Request<T>) -> Result<Prepared> {
     let uri = req.uri();
     let connect = req.method() == Method::CONNECT;
+    let upgrade = !connect && wants_upgrade(req);
     if connect {
         ensure!(
             uri.scheme().is_none() && uri.path_and_query().is_none(),
@@ -177,6 +493,18 @@ fn prepare<T>(req: &mut Request<T>) -> Result<String> {
             uri.scheme_str() == Some("http"),
             "expected absolute HTTP URI"
         );
+        if upgrade {
+            // Upgraded streams are relayed as raw bytes, so an unread request
+            // body would be indistinguishable from the new protocol.
+            ensure!(
+                !req.headers().contains_key(header::TRANSFER_ENCODING)
+                    && req
+                        .headers()
+                        .get(header::CONTENT_LENGTH)
+                        .is_none_or(|value| value == "0"),
+                "unexpected upgrade body"
+            );
+        }
     }
     let authority = uri.authority().context("missing authority")?;
     let host = authority.host();
@@ -198,18 +526,97 @@ fn prepare<T>(req: &mut Request<T>) -> Result<String> {
         let host = HeaderValue::from_str(authority.as_str())?;
         *req.uri_mut() = Uri::from(uri.path_and_query().context("missing path")?.clone());
         *req.version_mut() = Version::HTTP_11;
+        let upgrades: Vec<HeaderValue> = if upgrade {
+            req.headers()
+                .get_all(header::UPGRADE)
+                .iter()
+                .filter(|value| !value.is_empty())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let headers = req.headers_mut();
         let chunked = clean(headers)?;
         headers.insert(header::HOST, host);
-        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
-        if chunked {
-            headers.insert(
-                header::TRANSFER_ENCODING,
-                HeaderValue::from_static("chunked"),
-            );
+        if upgrade {
+            headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+            for value in upgrades {
+                headers.append(header::UPGRADE, value);
+            }
+        } else {
+            headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+            if chunked {
+                headers.insert(
+                    header::TRANSFER_ENCODING,
+                    HeaderValue::from_static("chunked"),
+                );
+            }
         }
     }
-    Ok(target)
+    Ok(Prepared { target, upgrade })
+}
+
+/// True when an HTTP/1.1 request asks to switch protocols. `h2c` is
+/// deliberately excluded: this listener supports HTTP/2 via prior knowledge,
+/// not the HTTP/1.1 Upgrade mechanism, and forwarding `HTTP2-Settings` would
+/// upgrade the origin leg instead of the client leg.
+fn wants_upgrade<T>(req: &Request<T>) -> bool {
+    req.version() == Version::HTTP_11
+        && has_connection_token(req.headers(), "upgrade")
+        && req
+            .headers()
+            .get_all(header::UPGRADE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|list| list.split(','))
+            .map(str::trim)
+            .any(|protocol| !protocol.is_empty() && !protocol.eq_ignore_ascii_case("h2c"))
+}
+
+fn has_connection_token(headers: &HeaderMap, token: &str) -> bool {
+    ["connection", "proxy-connection"].into_iter().any(|key| {
+        headers.get_all(key).iter().any(|value| {
+            value.to_str().is_ok_and(|list| {
+                list.split(',')
+                    .any(|item| item.trim().eq_ignore_ascii_case(token))
+            })
+        })
+    })
+}
+
+fn connection_tokens(headers: &HeaderMap) -> Result<Vec<HeaderName>> {
+    let mut names = Vec::new();
+    for key in ["connection", "proxy-connection"] {
+        for value in headers.get_all(key) {
+            for name in value
+                .to_str()?
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                names.push(HeaderName::from_bytes(name.as_bytes())?);
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn hop_by_hop(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "connection"
+            | "proxy-connection"
+            | "proxy-authorization"
+            | "proxy-authentication-info"
+            | "proxy-authenticate"
+            | "keep-alive"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-length"
+    )
 }
 
 fn clean(headers: &mut HeaderMap) -> Result<bool> {
@@ -225,19 +632,7 @@ fn clean(headers: &mut HeaderMap) -> Result<bool> {
         false
     };
     // Both fields may name each other, so collect all tokens before removal.
-    let mut names = Vec::new();
-    for key in ["connection", "proxy-connection"] {
-        for value in headers.get_all(key) {
-            for name in value
-                .to_str()?
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                names.push(HeaderName::from_bytes(name.as_bytes())?);
-            }
-        }
-    }
+    let names = connection_tokens(headers)?;
     for name in names {
         headers.remove(name);
     }
@@ -305,7 +700,9 @@ mod tests {
             .header(header::TRAILER, "Proxy-Authorization")
             .body(())
             .unwrap();
-        assert_eq!(prepare(&mut req).unwrap(), "[::1]:8080");
+        let prepared = prepare(&mut req).unwrap();
+        assert_eq!(prepared.target, "[::1]:8080");
+        assert!(!prepared.upgrade);
         assert_eq!(req.uri(), "/api?p=yes");
         assert_eq!(req.headers()[header::HOST], "[::1]:8080");
         assert_eq!(req.headers()[header::AUTHORIZATION], "Bearer origin");
@@ -323,16 +720,179 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_requests_keep_upgrade_headers_and_reject_bodies() {
+        let mut req = Request::get("http://example.com:8080/ws?x=1")
+            .header(header::HOST, "untrusted")
+            .header(header::CONNECTION, "keep-alive, Upgrade, Foo")
+            .header(header::UPGRADE, "websocket")
+            .header("Foo", "ignored")
+            .header("Sec-WebSocket-Key", "abc")
+            .header(header::PROXY_AUTHORIZATION, "Basic secret")
+            .body(())
+            .unwrap();
+        let prepared = prepare(&mut req).unwrap();
+        assert!(prepared.upgrade);
+        assert_eq!(prepared.target, "example.com:8080");
+        assert_eq!(req.headers()[header::CONNECTION], "upgrade");
+        assert_eq!(req.headers()[header::UPGRADE], "websocket");
+        assert_eq!(req.headers()[header::HOST], "example.com:8080");
+        assert_eq!(req.headers()["sec-websocket-key"], "abc");
+        assert!(!req.headers().contains_key("foo"));
+        assert!(!req.headers().contains_key(header::PROXY_AUTHORIZATION));
+
+        for body in [
+            Request::post("http://example.com/")
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header(header::CONTENT_LENGTH, "1")
+                .body(())
+                .unwrap(),
+            Request::post("http://example.com/")
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header(header::TRANSFER_ENCODING, "chunked")
+                .body(())
+                .unwrap(),
+        ] {
+            let mut body = body;
+            assert!(prepare(&mut body).is_err());
+        }
+    }
+
+    #[test]
+    fn only_http11_connection_upgrade_requests_switch_protocols() {
+        let upgrade = |version: Version, connection: &str, protocol: &str| {
+            let mut req = Request::get("http://example.com/")
+                .version(version)
+                .header(header::CONNECTION, connection)
+                .header(header::UPGRADE, protocol)
+                .body(())
+                .unwrap();
+            prepare(&mut req).unwrap().upgrade
+        };
+        assert!(upgrade(Version::HTTP_11, "Upgrade", "websocket"));
+        assert!(upgrade(
+            Version::HTTP_11,
+            "keep-alive, upgrade",
+            "websocket"
+        ));
+        assert!(upgrade(Version::HTTP_11, "Upgrade", "websocket, h2c"));
+        assert!(!upgrade(Version::HTTP_11, "keep-alive", "websocket"));
+        assert!(!upgrade(Version::HTTP_10, "Upgrade", "websocket"));
+        assert!(!upgrade(Version::HTTP_11, "Upgrade", "h2c"));
+    }
+
+    #[test]
+    fn switching_protocols_preserves_end_to_end_headers() {
+        let response = Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(header::CONNECTION, "Upgrade, Foo")
+            .header(header::UPGRADE, "websocket")
+            .header("Foo", "secret")
+            .header("Sec-WebSocket-Accept", "xyz")
+            .header(header::CONTENT_LENGTH, "0")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(())
+            .unwrap();
+        let reply = switching_protocols(&response).unwrap();
+        assert_eq!(reply.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(reply.headers()[header::CONNECTION], "upgrade");
+        assert_eq!(reply.headers()[header::UPGRADE], "websocket");
+        assert_eq!(reply.headers()["sec-websocket-accept"], "xyz");
+        assert!(!reply.headers().contains_key("foo"));
+        assert!(!reply.headers().contains_key(header::CONTENT_LENGTH));
+        assert!(!reply.headers().contains_key(header::TRANSFER_ENCODING));
+
+        let missing = Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(header::CONNECTION, "Upgrade")
+            .body(())
+            .unwrap();
+        assert!(switching_protocols(&missing).is_err());
+        let unconfirmed = Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(header::UPGRADE, "websocket")
+            .body(())
+            .unwrap();
+        assert!(switching_protocols(&unconfirmed).is_err());
+    }
+
+    #[test]
+    fn extended_connect_maps_websocket_to_http11_upgrade() {
+        let mut req = Request::builder()
+            .method(Method::CONNECT)
+            .uri("http://example.com:8080/chat?room=1")
+            .header(header::PROXY_AUTHORIZATION, "Basic secret")
+            .header("Sec-WebSocket-Key", "abc")
+            .header("Sec-WebSocket-Protocol", "chat")
+            .body(())
+            .unwrap();
+        let (target, outbound) = extended_upgrade(&req).unwrap();
+        assert_eq!(target, "example.com:8080");
+        assert_eq!(outbound.method(), Method::GET);
+        assert_eq!(outbound.uri(), "/chat?room=1");
+        assert_eq!(outbound.version(), Version::HTTP_11);
+        assert_eq!(outbound.headers()[header::HOST], "example.com:8080");
+        assert_eq!(outbound.headers()[header::CONNECTION], "upgrade");
+        assert_eq!(outbound.headers()[header::UPGRADE], "websocket");
+        assert_eq!(outbound.headers()["sec-websocket-key"], "abc");
+        assert_eq!(outbound.headers()["sec-websocket-protocol"], "chat");
+        assert!(!outbound.headers().contains_key(header::PROXY_AUTHORIZATION));
+
+        req.extensions_mut()
+            .insert(hyper::ext::Protocol::from_static("websocket"));
+        let mut tls = Request::builder()
+            .method(Method::CONNECT)
+            .uri("https://example.com/chat")
+            .body(())
+            .unwrap();
+        assert!(extended_upgrade(&tls).is_err());
+        tls = Request::builder()
+            .method(Method::CONNECT)
+            .uri("http://example.com/chat")
+            .header(header::CONTENT_LENGTH, "1")
+            .body(())
+            .unwrap();
+        assert!(extended_upgrade(&tls).is_err());
+    }
+
+    #[test]
+    fn extended_accept_returns_200_without_websocket_accept() {
+        let response = Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("Sec-WebSocket-Accept", "xyz")
+            .header("Sec-WebSocket-Protocol", "chat")
+            .body(())
+            .unwrap();
+        let reply = extended_accept(&response).unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(reply.headers()["sec-websocket-protocol"], "chat");
+        assert!(!reply.headers().contains_key("sec-websocket-accept"));
+        assert!(!reply.headers().contains_key(header::UPGRADE));
+
+        let wrong = Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "h2c")
+            .body(())
+            .unwrap();
+        assert!(extended_accept(&wrong).is_err());
+    }
+
+    #[test]
     fn validates_authorities_and_body_framing() {
         let mut req = Request::get("http://example.com").body(()).unwrap();
-        assert_eq!(prepare(&mut req).unwrap(), "example.com:80");
+        let prepared = prepare(&mut req).unwrap();
+        assert_eq!(prepared.target, "example.com:80");
         assert_eq!(req.uri(), "/");
         let mut req = Request::builder()
             .method(Method::CONNECT)
             .uri("example.com:443")
             .body(())
             .unwrap();
-        assert_eq!(prepare(&mut req).unwrap(), "example.com:443");
+        assert_eq!(prepare(&mut req).unwrap().target, "example.com:443");
         for uri in [
             "http://a@b/",
             "http://example.com:65536/",

@@ -1,0 +1,35 @@
+# ACME DNS-01 + 通配符证书示例。详见 docs/acme.md。
+# 使用前替换 domains/email/API token 为真实值；无需开放 80/443 挑战端口（DNS 传播由提供商 API 完成）。
+# 校验：./target/release/hysteria-r check --server -c examples/acme-dns01.yaml（不联网、不创建缓存目录）
+# 其它提供商（duckdns/gandi/godaddy/namecheap/njalla/porkbun/vultr/webhook/exec）的必需键见 docs/acme.md。
+# 启用 ACME 时不要再配置 tls.cert / tls.key（二者互斥）。
+listen: :443
+acme:
+  domains:
+    - example.com
+    - "*.example.com"      # 通配符仅 DNS-01 支持；apex 与通配符共用 _acme-challenge.example.com
+  email: admin@example.com
+  ca: letsencrypt          # letsencrypt / staging / zerossl / 自定义 ACME directory URL
+  dir: acme                # 缓存目录；未设置时可用 HYSTERIA_ACME_DIR，默认 acme
+  type: dns
+  dns:
+    name: cloudflare
+    config:
+      cloudflare_api_token: "replace-with-cloudflare-api-token"
+      propagation_timeout: 120s   # 默认 120s；0/off 关闭传播检查
+      propagation_interval: 2s    # 默认 2s
+      # propagation_delay: 0s
+      # resolvers: 1.1.1.1:53,8.8.8.8:53   # 默认读取 /etc/resolv.conf
+  # 显式 EAB（任意 CA 需要 EAB 时）；ZeroSSL 未配置 eab 且提供 email 时会自动获取 EAB。
+  # eab:
+  #   kid: "replace-with-eab-kid"
+  #   hmacKey: "base64-or-base64url-hmac-key"
+  # listenHost: ""        # 仅 HTTP-01/TLS-ALPN-01 使用；DNS-01 不需要
+  # insecure: false
+  # caFile: /path/to/pebble.minica.pem
+auth:
+  type: password
+  password: "replace-with-a-strong-password"
+acl:
+  inline:
+    - direct(all)

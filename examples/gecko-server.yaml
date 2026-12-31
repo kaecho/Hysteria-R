@@ -1,10 +1,12 @@
 # Gecko 混淆服务端示例（配合 examples/gecko.yaml 使用）。
 # 先执行：./target/release/hysteria-r cert --host localhost
+# 校验：./target/release/hysteria-r check --server -c examples/gecko-server.yaml
 # 演示口令与密码仅用于本地测试，部署时请替换。
 listen: 127.0.0.1:8443
 tls:
   cert: server.crt
   key: server.key
+  sniGuard: disable        # 自签回环示例；生产按证书 SAN 使用默认 dns-san 或 strict
 auth:
   type: userpass
   userpass:

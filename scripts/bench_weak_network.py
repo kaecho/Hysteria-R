@@ -24,6 +24,10 @@ Notes:
   pairs (useful to check interoperability).
 - `--bandwidth auto` omits the bandwidth section so both sides use their
   adaptive congestion controller instead of fixed-rate pacing.
+- `--congestion {bbr,reno}` and `--bbr-profile {standard,conservative,aggressive}`
+  write a `congestion:` block (`type`, `bbrProfile`) to both server and client
+  configs. The default (`bbr` + `standard`) omits the block so baseline binaries
+  and older configs remain comparable; Reno ignores the BBR profile.
 - Download throughput is client-observed for both targets. The official
   `speedtest` upload figure is server-observed (it excludes the final summary
   RTT), whereas the Rust `speedtest` CLI reports client-observed upload time;
@@ -187,6 +191,16 @@ def bandwidth_block(bw: str, indent: str = "") -> str:
     return f"{indent}bandwidth:\n{indent}  up: {bw}\n{indent}  down: {bw}\n"
 
 
+def congestion_block(congestion: str, bbr_profile: str, indent: str = "") -> str:
+    """Emit `congestion:` only when it differs from the implicit bbr/standard."""
+    if congestion == "bbr" and bbr_profile == "standard":
+        return ""
+    lines = [f"{indent}congestion:", f"{indent}  type: {congestion}"]
+    if congestion == "bbr":
+        lines.append(f"{indent}  bbrProfile: {bbr_profile}")
+    return "\n".join(lines) + "\n"
+
+
 def wait_ready(proc: subprocess.Popen, log: Path, markers: tuple[str, ...], timeout: float = 8.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -254,6 +268,8 @@ class Trial:
     rtt_ms: int
     loss_pct: int
     repeat: int
+    congestion: str
+    bbr_profile: str
     download_mbps: float | None
     upload_mbps: float | None
     wire_down_bytes: int
@@ -283,6 +299,8 @@ def run_trial(
     seed: int,
     timeout: float,
     verbose: bool,
+    congestion: str,
+    bbr_profile: str,
 ) -> Trial:
     relay = Relay(server_addr, rtt_ms, loss_pct, seed + rtt_ms * 1009 + loss_pct * 101 + repeat)
     relay.start()
@@ -322,6 +340,8 @@ def run_trial(
         rtt_ms=rtt_ms,
         loss_pct=loss_pct,
         repeat=repeat,
+        congestion=congestion,
+        bbr_profile=bbr_profile,
         download_mbps=download,
         upload_mbps=upload,
         wire_down_bytes=stats["down_bytes"],
@@ -348,6 +368,8 @@ def bench_pair(
     bw: str,
     timeout: float,
     verbose: bool,
+    congestion: str,
+    bbr_profile: str,
 ) -> list[Trial]:
     pair = f"{server_target}->{client_target}"
     official = server_bin if server_target == "official" else (client_bin if client_target == "official" else None)
@@ -364,7 +386,7 @@ auth:
   type: password
   password: experiment
 speedTest: true
-{bandwidth_block(bw)}"""
+{bandwidth_block(bw)}{congestion_block(congestion, bbr_profile)}"""
     )
     template = workdir / f"client-template-{pair.replace('->', '-')}.yaml"
     template.write_text(
@@ -373,7 +395,7 @@ auth: experiment
 tls:
   sni: localhost
   ca: {cert}
-{bandwidth_block(bw)}"""
+{bandwidth_block(bw)}{congestion_block(congestion, bbr_profile)}"""
     )
     server_log = workdir / f"server-{pair.replace('->', '-')}.log"
     with open(server_log, "w") as log:
@@ -406,6 +428,8 @@ tls:
                         seed=seed,
                         timeout=timeout,
                         verbose=verbose,
+                        congestion=congestion,
+                        bbr_profile=bbr_profile,
                     )
                     results.append(trial)
                     print(
@@ -480,6 +504,13 @@ def main() -> int:
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--seed", type=int, default=20261231)
     parser.add_argument("--bandwidth", default="8 Mbps", help="per-direction cap, or 'auto' for adaptive mode")
+    parser.add_argument("--congestion", choices=("bbr", "reno"), default="bbr", help="congestion.type for both sides")
+    parser.add_argument(
+        "--bbr-profile",
+        choices=("standard", "conservative", "aggressive"),
+        default="standard",
+        help="congestion.bbrProfile when --congestion bbr",
+    )
     parser.add_argument("--timeout", type=float, default=40.0, help="seconds per client trial")
     parser.add_argument("--workdir", type=Path, default=None, help="keep configs and logs in this directory")
     parser.add_argument("--json", type=Path, default=None, help="write raw trial results as JSON")
@@ -536,7 +567,10 @@ def main() -> int:
         workdir.mkdir(parents=True, exist_ok=True)
     mode = "adaptive" if args.bandwidth.lower() in ("", "auto", "none", "0") else args.bandwidth
     print(f"workdir: {workdir}")
-    print(f"config: bandwidth={mode}, data_size={args.data_size}, repeats={args.repeats}")
+    print(
+        f"config: bandwidth={mode}, congestion={args.congestion}, "
+        f"bbr_profile={args.bbr_profile}, data_size={args.data_size}, repeats={args.repeats}"
+    )
     results: list[Trial] = []
     try:
         for server_target, client_target in runnable:
@@ -560,6 +594,8 @@ def main() -> int:
                     bw=args.bandwidth,
                     timeout=args.timeout,
                     verbose=args.verbose,
+                    congestion=args.congestion,
+                    bbr_profile=args.bbr_profile,
                 )
             )
     finally:

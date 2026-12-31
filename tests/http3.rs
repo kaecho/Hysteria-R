@@ -90,6 +90,7 @@ async fn connect(
                 status_code: Some(200),
             }),
             file: None,
+            ..Default::default()
         }),
         ..Default::default()
     })

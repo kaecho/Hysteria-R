@@ -2,28 +2,36 @@
 
 [![CI](https://github.com/kaecho/Hysteria-R/actions/workflows/ci.yml/badge.svg)](https://github.com/kaecho/Hysteria-R/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/kaecho/Hysteria-R)](https://github.com/kaecho/Hysteria-R/releases/latest)
+[![GHCR](https://img.shields.io/badge/ghcr.io-kaecho%2Fhysteria-r-2496ED?logo=docker&logoColor=white)](https://github.com/kaecho/Hysteria-R/pkgs/container/hysteria-r)
 
-独立实现 [Hysteria 2](https://v2.hysteria.network/docs/developers/Protocol/) 的 Rust 客户端、服务端和库。当前版本 **0.3.0**，兼容性基准为官方 [app/v2.14.1](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.1)。同一个 QUIC 连接可复用转发多个 TCP、UDP 目标，并提供 SOCKS5/HTTP 代理、端口跳跃、Gecko 混淆、客户端 ECH、ACME 自动证书、Linux 透明代理和 GeoIP/GeoSite ACL。
+独立实现 [Hysteria 2](https://v2.hysteria.network/docs/developers/Protocol/) 的 Rust 客户端、服务端和库。当前版本 **0.4.0**，兼容性基准为官方 [app/v2.14.1](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.1)。同一个 QUIC 连接可复用转发多个 TCP、UDP 目标，并提供 SOCKS5/HTTP 代理、TUN、Realms（UDP 打洞）、端口跳跃、Salamander/Gecko 混淆、ChromeParrot、Mimic、客户端与服务端 ECH、ACME 自动证书（HTTP-01/TLS-ALPN-01/DNS-01）、masquerade 反向代理、表达式 ACL/出站/自定义 DNS/嗅探、Linux 透明代理与自动防火墙、BBR 三档与 Brutal 调优，以及 `ech`/`acl`/`qr` 等 CLI 工具。
 
-应用和协议代码由 Rust 编写。工程不包含 Go 源码、Go 绑定或现成的 Hysteria 实现；常规构建、运行和测试都不需要官方程序，官方二进制只在互通测试中充当协议对端。使用 Tokio、Quinn、h3、rustls 等通用库；TLS 的 AWS-LC 后端含原生代码，需要可用的本机 C 构建工具。
+应用和协议代码由 Rust 编写。工程不包含 Go 源码、Go 绑定或现成的 Hysteria 实现；常规构建、运行和测试都不需要官方程序，官方二进制只在互通测试中充当协议对端。使用 Tokio、Quinn、h3、rustls 等通用库；TLS 的 AWS-LC 后端含原生代码，需要可用的本机 C 构建工具。为支持服务端 ECH 终止与 ChromeParrot，仓库内以 `[patch.crates-io]` 方式维护了 `vendor/rustls` 与 `vendor/quinn-proto` 的最小补丁。
 
-**当前仍在重写中。** 已在 Linux x86_64 上验证；透明代理（TProxy/Redirect）仅支持 Linux。功能对照、限制和实测记录见[兼容性记录](docs/compatibility.md)，未完成项见[限制与未实现](#限制与未实现)。
+**当前仍在完善中。** Linux x86_64 上完成全部功能验证；macOS/Windows 已加入 CI 运行时测试矩阵与运行时冒烟（配置待 v0.4.0 发布验证）。透明代理与 TUN 的平台差异见各专题文档；完整功能对照、限制和实测记录见[兼容性记录](docs/compatibility.md)。
 
-## v0.3.0 功能概览
+## v0.4.0 功能概览
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
-| 核心协议 | 可用 | QUIC/TLS 1.3/HTTP/3、多用户与 HTTP/命令认证、TCP/UDP 多目标转发、SOCKS5/HTTP 共端口、Salamander、ACL、管理 API、测速、证书生成、分享 URI |
-| [端口跳跃](docs/port-hopping.md) | 新增，可用 | 客户端 `server: host:20000-50000` 或逗号并集，`transport.udp.hopInterval` / `minHopInterval` / `maxHopInterval`；服务端需防火墙重定向到监听端口；已与官方 v2.14.1 双向互通 |
-| [Gecko 混淆](docs/gecko.md) | 新增，可用 | `obfs.type: gecko`，在 Salamander 之上拆分/填充 QUIC 握手包；客户端与服务端均已实现，已与官方双向互通 |
-| [客户端 ECH](docs/ech.md) | 新增，可用 | `tls.ech` 支持内联 base64、base64 文件与官方 `ech.pem`；已与官方 ECH 服务端互通；**Rust 服务端不支持 ECH 终止** |
-| [Linux 透明代理](docs/transparent.md) | 新增，仅 Linux | `tcpTProxy`、`udpTProxy`、`tcpRedirect`；iptables/nftables 规则由运维配置；含 netns 端到端测试 |
-| [GeoIP / GeoSite ACL](docs/geoip.md) | 新增，可用 | `acl.geoip`、`acl.geosite` 数据文件 + legacy 规则 `geoip:cn`、`geoip:private`、`geosite:google[@attr]`；v2fly `.dat` 格式，不自动下载 |
-| [ACME 自动证书](docs/acme.md) | 新增，可用 | 服务端 `acme` 配置，支持 HTTP-01 与 TLS-ALPN-01、Let's Encrypt/staging/自定义 directory、`dir` 缓存；已用 Pebble 端到端验证；不支持 DNS-01/通配符/ZeroSSL |
-| 弱网 / Brutal 调优 | 改进 | 固定速率发送、pacing 分块与高码率窗口上限调整；与官方双端对照数据见[兼容性记录](docs/compatibility.md#本地弱网实验) |
-| CI/CD 与发布 | 新增 | GitHub Actions CI（fmt/clippy/test/Docker）；推送 `v*` tag 构建 5 个平台并发布 latest release 与 `SHA256SUMS`；Dockerfile、Makefile、发布脚本 |
-
-尚未实现：TUN、Realms、服务端 ECH、Mimic/ChromeParrot、完整 Brutal 包级调度、DNS 出站/自定义 resolver、HTTP 反向代理等，完整列表见[限制与未实现](#限制与未实现)。
+| 核心协议 | 可用 | QUIC/TLS 1.3/HTTP/3、多用户与 HTTP/命令认证、TCP/UDP 多目标转发、SOCKS5/HTTP 共端口、管理 API、测速、证书生成、分享 URI/QR |
+| [TUN 模式](docs/tun.md) | 新增 | 客户端虚拟网卡 + 用户态 TCP/UDP/ICMP；Linux 完整支持并端到端验证；macOS 实验性；Windows 仅 IPv4/手动路由 |
+| [Realms](docs/realm.md) | 新增 | `realm://`/`realm+http://` rendezvous、STUN、UDP 打洞、心跳/重注册、NAT-PMP/PCP/UPnP 端口映射；与官方 v2.14.1 双向互通 |
+| [ECH](docs/ech.md) | 完善 | 客户端 + **服务端 ECH 终止**、`ech` 生成命令、retry configs 自动重试一次、密钥轮换、官方密钥兼容、ACME+ECH |
+| [Mimic](docs/mimic.md) | 新增 | 集成外部 eBPF Mimic：过滤器推导、子进程/就绪/清理、复用已有实例；仅 Linux，不能与端口跳跃/Realms/服务端端口范围同用 |
+| [ChromeParrot](docs/chrome-parrot.md) | 新增 | 客户端默认启用 Chrome 形状的 QUIC 传输参数、Initial 包与 TLS ClientHello；`quic.disableChromeParrot` 关闭；与官方结构对齐 |
+| [BBR 三档与 Brutal](docs/bbr.md) | 新增/改进 | `congestion.bbrProfile: standard/conservative/aggressive`；Brutal 按包 ACK 采样、无上限窗口、令牌桶 pacer；基准数据见文档 |
+| [ACL/出站/DNS/嗅探](docs/acl.md) | 新增 | 表达式 ACL（`acl.rules`/`rulesFile`、`let`/`in`/`..`/matcher/hijack）、legacy 兼容、`direct`/`socks5`/`http` outbounds、system/udp/tcp/tls/https resolver、HTTP/TLS/QUIC 嗅探、Geo 自动下载与定时刷新 |
+| [Masquerade](docs/masq.md) | 新增 | `type: proxy` 反向代理（HTTP/HTTPS/Unix socket、`rewriteHost`/`xForwarded`/`insecure`）、`listenHTTP`/`listenHTTPS`/`forceHTTPS`、`Alt-Svc` |
+| [TLS/SNI Guard](docs/tls.md) | 新增 | `tls.sniGuard: dns-san`（默认）/`strict`/`disable`；静态证书 mtime 热更新；ACME/HTTPS 监听共用 Guard |
+| [传输/Socket 选项](docs/network-options.md) | 新增 | `quic.sockopts`（`bindInterface`/`fwmark`/`fdControlUnixSocket`）、`quic.disableStatelessReset`、`auth.http.insecure`、QUIC 窗口/流参数 |
+| [ACME](docs/acme.md) | 完善 | HTTP-01/TLS-ALPN-01/DNS-01（通配符）、ZeroSSL/EAB、缓存锁与多进程共享、同步首次签发、`HYSTERIA_ACME_DIR`、legacy 字段 |
+| [服务端端口段/自动防火墙](docs/port-hopping.md) | 新增 | `listen: :20000-50000` 绑定首端口并自动安装 nftables/iptables 重定向；退出清理；官方双向互通 |
+| [透明代理](docs/transparent.md) | 完善 | `tcpTProxy`/`udpTProxy`/`tcpRedirect` + `autoFirewall`；UDP TProxy `[::]` 双栈；与 Gecko/ECH/端口跳跃组合验证 |
+| 代理增强 | 新增 | 本地 HTTP 代理支持 HTTP/2（h2c prior knowledge）、HTTP/1.1 Upgrade、HTTP/2 extended CONNECT（websocket）；**超出上游的增强** |
+| [CLI](docs/compatibility.md) | 完善 | `ech`、`acl translate/test`、`ping [ADDRESS]`、`speedtest --duration/--data-size`、`cert --valid-for/--overwrite`、`share --notext/--qr`、`check-update`、`--log-level/--log-format`、配置搜索路径 |
+| [CI/CD 与发布](#cicd-与发布) | 完善 | CI：Linux/macOS/Windows 运行时测试与冒烟、musl 静态构建、发布工具自测、Docker；Release：7 个归档 + `SHA256SUMS` + 多架构 GHCR 镜像 |
+| 已有能力（v0.2/v0.3） | 可用 | 端口跳跃、Salamander/Gecko、ACME、TProxy/Redirect、GeoIP/GeoSite、管理 API、测速、Dockerfile/Makefile |
 
 ## 快速开始
 
@@ -32,7 +40,7 @@
 ```sh
 cargo build --release --locked
 
-# 生成自签证书（不覆盖已有文件，并打印证书 SHA-256 指纹）
+# 生成自签证书（SAN 为 localhost；打印 pinSHA256 与示例 TLS 配置）
 ./target/release/hysteria-r cert --host localhost
 
 # 校验示例配置
@@ -46,8 +54,11 @@ cargo build --release --locked
 在第二个终端运行：
 
 ```sh
-# 测速直接连接服务端，不需要另设回显服务
+# 报告认证后 QUIC 的 RTT（或 TCP ping：ping -c examples/client.yaml 127.0.0.1:9000）
 ./target/release/hysteria-r ping -c examples/client.yaml
+
+# 测速：默认每个方向 10 秒；--data-size 切到按大小模式；服务端需 speedTest: true
+./target/release/hysteria-r speedtest -c examples/client.yaml --duration 2s
 ./target/release/hysteria-r speedtest -c examples/client.yaml --data-size 1048576
 
 # 启动本地代理：SOCKS5 与 HTTP 共用 127.0.0.1:1080，TCP/UDP 转发 127.0.0.1:19000
@@ -62,38 +73,54 @@ curl --noproxy '' --proxy http://127.0.0.1:1080 http://127.0.0.1:9000/
 curl http://127.0.0.1:19000/
 ```
 
-示例密码只供回环测试。迁移到其他机器前请更换凭据、核对监听地址和 ACL，并配置可验证的证书。配置中的相对路径按进程工作目录解析；证书生成命令不会覆盖已有文件。
+示例密码只供回环测试。迁移到其他机器前请更换凭据、核对监听地址和 ACL，并配置可验证的证书。配置中的相对路径按进程工作目录解析；证书生成命令默认不覆盖已有文件。
+
+> **SNI Guard 默认值**：服务端 `tls.sniGuard` 默认 `dns-san`（与上游一致），要求客户端 SNI 匹配证书 DNS SAN；无 SNI 的连接会被拒绝。自签回环示例（如 `examples/server.yaml`）显式设置 `sniGuard: disable` 以便用任意 SNI/IP 测试；生产环境建议使用默认 `dns-san` 或 `strict`，并确保证书 SAN 覆盖客户端 `tls.sni`（见 [TLS/SNI Guard](docs/tls.md)）。
 
 ### 功能示例
 
-`examples/` 下提供可直接修改的示例配置（均不含真实凭据）。`client.yaml`/`server.yaml`、`gecko*.yaml`、`port-hopping.yaml`、`tproxy.yaml`/`redirect.yaml`、`ech-client.yaml` 在生成 `server.crt`/`server.key` 后可通过 `check`；`geoip.yaml` 还需先下载数据文件；`acme.yaml` 不需要证书但应替换为真实域名。
+`examples/` 下提供可直接修改的示例配置（均不含真实凭据）。除特别说明外，生成 `server.crt`/`server.key` 后可通过 `check`/`check --server`；`ech-server.yaml` 还需生成 `ech.pem`；`geoip.yaml` 使用显式数据文件（可删除 `geoip`/`geosite` 两行改用自动下载）；`acme*.yaml` 不需要证书但应替换为真实域名/凭据；`realm*.yaml` 需替换 rendezvous 地址与 token；`mimic.yaml` 运行前需安装 Mimic（`check --server` 不启动它）。
 
 | 示例 | 用途 | 文档 |
 | --- | --- | --- |
 | [client.yaml](examples/client.yaml) / [server.yaml](examples/server.yaml) | 默认回环配置 | 本页 |
-| [port-hopping.yaml](examples/port-hopping.yaml) | 客户端端口跳跃（20000-20002 → 8443） | [端口跳跃](docs/port-hopping.md) |
-| [gecko.yaml](examples/gecko.yaml) / [gecko-server.yaml](examples/gecko-server.yaml) | Gecko 混淆客户端与服务端 | [Gecko](docs/gecko.md) |
-| [ech-client.yaml](examples/ech-client.yaml) | 客户端 ECH（连接官方 ECH 服务端） | [ECH](docs/ech.md) |
-| [tproxy.yaml](examples/tproxy.yaml) / [redirect.yaml](examples/redirect.yaml) | Linux TProxy（TCP+UDP）/ TCP Redirect | [透明代理](docs/transparent.md) |
-| [geoip.yaml](examples/geoip.yaml) | GeoIP/GeoSite ACL（需先下载数据文件） | [GeoIP/GeoSite](docs/geoip.md) |
-| [acme.yaml](examples/acme.yaml) | ACME 自动证书（HTTP-01，需替换为真实域名） | [ACME](docs/acme.md) |
+| [tun.yaml](examples/tun.yaml) | TUN 模式（Linux 完整支持） | [TUN](docs/tun.md) |
+| [realm-client.yaml](examples/realm-client.yaml) / [realm-server.yaml](examples/realm-server.yaml) | Realms UDP 打洞 | [Realms](docs/realm.md) |
+| [ech-client.yaml](examples/ech-client.yaml) / [ech-server.yaml](examples/ech-server.yaml) | 客户端 ECH / 服务端 ECH 终止 | [ECH](docs/ech.md) |
+| [mimic.yaml](examples/mimic.yaml) | 外部 eBPF Mimic 集成 | [Mimic](docs/mimic.md) |
+| [chrome-parrot.yaml](examples/chrome-parrot.yaml) | 关闭 ChromeParrot（默认开启） | [ChromeParrot](docs/chrome-parrot.md) |
+| [bbr-profile.yaml](examples/bbr-profile.yaml) | BBR 三档 / Brutal 带宽 | [BBR 与 Brutal](docs/bbr.md) |
+| [acl-rules.yaml](examples/acl-rules.yaml) / [outbounds.yaml](examples/outbounds.yaml) | 表达式 ACL / resolver + sniff + outbounds | [ACL](docs/acl.md) |
+| [masq-proxy.yaml](examples/masq-proxy.yaml) | 反向代理 masquerade + HTTP/HTTPS 监听 | [Masquerade](docs/masq.md) |
+| [sni-guard.yaml](examples/sni-guard.yaml) | SNI Guard strict | [TLS](docs/tls.md) |
+| [port-hopping.yaml](examples/port-hopping.yaml) / [server-port-range.yaml](examples/server-port-range.yaml) | 客户端端口跳跃 / 服务端端口段与自动防火墙 | [端口跳跃](docs/port-hopping.md) |
+| [gecko.yaml](examples/gecko.yaml) / [gecko-server.yaml](examples/gecko-server.yaml) | Gecko 混淆 | [Gecko](docs/gecko.md) |
+| [tproxy.yaml](examples/tproxy.yaml) / [transparent-auto.yaml](examples/transparent-auto.yaml) / [redirect.yaml](examples/redirect.yaml) | 手动 TProxy / 自动防火墙 TProxy / TCP Redirect | [透明代理](docs/transparent.md) |
+| [geoip.yaml](examples/geoip.yaml) | GeoIP/GeoSite ACL | [GeoIP/GeoSite](docs/geoip.md) |
+| [acme.yaml](examples/acme.yaml) / [acme-dns01.yaml](examples/acme-dns01.yaml) | ACME HTTP-01 / DNS-01 通配符 | [ACME](docs/acme.md) |
 
 ## 命令
 
-支持 YAML 和 JSON 配置。省略子命令时进入客户端模式，省略 `-c` 时读取 `config.yaml`。遇到尚未实现的字段会报错。完整字段见 [config.rs](src/config.rs)。
+支持 YAML 和 JSON 配置。未指定 `-c` 时按顺序查找 `./config.yaml`、`./config.yml`、`$HOME/.hysteria/config.yaml|yml`、`/etc/hysteria/config.yaml|yml`；都没有时回退报错 `reading config.yaml`。遇到未实现的字段会报错（字段严格区分大小写）。完整字段见 [config.rs](src/config.rs) 与各专题文档。
 
 | 命令 | 用途 |
 | --- | --- |
-| `client -c client.yaml` | 运行所有本地监听器（SOCKS5/HTTP/转发/TProxy/Redirect）。`lazy: true` 在首次请求时连接；`fastOpen: true` 在首次读取时确认目标连接结果 |
-| `server -c server.yaml` | 启动服务端，默认监听 `:443`；无 ACL 时对已认证用户默认直连 |
-| `check [--server] -c config.yaml` | 解析配置并检查证书、参数、ACL/Geo 数据与 ECH 配置；不绑定端口、不连接远端 |
-| `share -c client.yaml` | 生成含口令的分享 URI；输出应视为敏感信息，CA 和私钥不会嵌入 |
-| `ping -c client.yaml` | 报告认证后 QUIC 的 RTT 估计 |
-| `speedtest -c client.yaml` | 需服务端开启 `speedTest`；支持 `--data-size`、`--skip-upload`、`--skip-download`、`--use-bytes` |
-| `cert --host localhost --cert server.crt --key server.key` | 生成自签名证书、私钥（0600）及 SHA-256 指纹；`--host` 可用逗号指定多个 SAN |
-| `version` | 输出版本（`hysteria-r 0.3.0`） |
+| `client -c client.yaml` | 运行所有本地监听器（SOCKS5/HTTP/转发/TProxy/Redirect/TUN）。`lazy: true` 首次请求时连接；`fastOpen: true` 首次读取时确认目标连接；`--qr` 已废弃（打印 URI 日志与 QR 到 stdout） |
+| `server -c server.yaml` | 启动服务端，默认监听 `:443`；无 ACL 时对已认证用户默认直连；支持端口范围/自动防火墙、Realms、Mimic、masquerade HTTP/HTTPS 监听 |
+| `check [--server] -c config.yaml` | 解析并校验配置、证书、ACL/Geo 数据、ECH/ACME/出站/resolver/sniff、TUN/透明代理/Mimic 字段；不绑定端口、不联网（`--server` 为服务端配置） |
+| `share [-c client.yaml] [--notext] [--qr]` | 生成含口令的分享 URI；`--qr` 在终端显示二维码；`--notext --qr` 只显示二维码；输出应视为敏感信息 |
+| `ping [ADDRESS] -c client.yaml` | 无地址：报告认证后 QUIC 的 RTT（`RTT X.XX ms`）；有地址：经代理对目标做 TCP ping（`TCP connect X.XX ms`） |
+| `speedtest -c client.yaml` | 需服务端开启 `speedTest`；默认每方向按时间 10 秒（`--duration` 可改）；`--data-size N`（非零）切换按大小模式；支持 `--skip-upload`、`--skip-download`、`--use-bytes`（输出 MB/s） |
+| `cert [--host a,b] [--cert server.crt] [--key server.key] [--valid-for 365d] [--overwrite]` | 生成自签证书（P-256）、私钥（0600）及 SHA-256 指纹与示例 TLS 配置；`--host` 支持逗号分隔 DNS/IPv4/IPv6；默认 host 为系统主机名（失败回退 localhost）；默认拒绝覆盖 |
+| `ech --public-name NAME [--config-id N] [--max-name-length N] [--aead LIST]... [-o ech.pem] [--overwrite]` | 生成 X25519/HKDF-SHA256 ECH 密钥（`ECH KEYS` + `ECH CONFIGS`，0600）并打印服务端/客户端示例配置；输出与官方 `hysteria ech` 一致（随机密钥除外）；`--aead` 可重复或逗号分隔 |
+| `acl translate [FILE|-]` | 把 legacy ACL 文本转换为等价的 `acl.rules` YAML；`-` 或省略从 stdin 读取；输出与官方逐字节一致（已测用例） |
+| `acl test <host:port> [-c server.yaml] [--proto tcp\|udp] [--auth ID] [--client IP[:port]] [--ipv4 IP] [--ipv6 IP] [--no-resolve]` | 模拟服务端解析/ACL/出站选择，输出 `Request/Resolved/Rule/Outbound[/Hijacked]`；不连接目标；会 `warm_geo`（可能下载 Geo 数据） |
+| `check-update` | 查询 GitHub Releases API 并报告是否有新版本；失败非零退出 |
+| `version` | 输出版本（`hysteria-r 0.4.0`） |
 
-`client` 至少需要一个本地监听器：`socks5`、`http`、`tcpForwarding`、`udpForwarding`、`tcpTProxy`、`udpTProxy` 或 `tcpRedirect`。`check` 会加载证书和 ACL 数据文件，但不发起网络连接；`check --server` 不验证端口是否被占用。
+全局选项：`-l/--log-level`（`HYSTERIA_LOG_LEVEL`；debug/info/warn/error，默认 info）、`-f/--log-format`（`HYSTERIA_LOG_FORMAT`；console/text/json，默认 console）、`--disable-update-check`（`HYSTERIA_DISABLE_UPDATE_CHECK=1/true/yes`）。日志输出到 stderr；JSON 为紧凑 `{"level":"...","msg":"..."}`。`server ready ...`、`client ready ...`、`TUN listening on ...` 保持裸 stderr 行（不受日志级别/格式影响，供脚本/测试解析）；`HYSTERIA_BRUTAL_DEBUG`/`HYSTERIA_BBR_DEBUG`/`HYSTERIA_REALM_DEBUG`/`HYSTERIA_TUN_DEBUG` 在未显式指定日志级别时会把默认级别提升为 debug。
+
+`client` 至少需要一个本地监听器：`socks5`、`http`、`tcpForwarding`、`udpForwarding`、`tcpTProxy`、`udpTProxy`、`tcpRedirect` 或 `tun`。`check` 会加载证书、ACL/Geo 数据与 ECH 密钥，但不发起网络连接；`check --server` 不验证端口是否被占用。
 
 两端也保留原型阶段的固定目标参数模式，使用 `HYSTERIA_AUTH` 环境变量，不与配置文件混用：
 
@@ -106,143 +133,88 @@ curl http://127.0.0.1:19000/
 
 ## 配置要点
 
-配置字段区分大小写，未知字段会导致启动失败；字段由 [config.rs](src/config.rs) 定义，相对路径按进程工作目录解析。
+字段由 [config.rs](src/config.rs) 定义，相对路径按进程工作目录解析。完整说明见各专题文档与 [兼容性记录](docs/compatibility.md#配置要点)。
 
 ### 客户端
 
-- `server`：`host:port`、`host`（默认 443）、端口段/并集（如 `host:20000-50000`、`host:443,8443,9000-9100`），或 `hy2://` / `hysteria2://` 分享 URI。支持 `sni`、`pinSHA256`、`insecure`、`obfs`、`obfs-password`、`ech` 查询参数。
-- `auth`：密码或 `用户名:密码`。`tls.sni` 省略时取 `server` 主机名；默认验证证书链与服务器名称，`tls.insecure: true` 会跳过这两项，已配置的指纹仍会检查；`tls.ca` 指定自定义 CA；`tls.clientCertificate`/`clientKey` 用于 mTLS。
-- `socks5` / `http`：`listen`、`username`、`password`、`realm`（HTTP）、`disableUDP`（SOCKS5）；`listen` 相同则共端口。支持 SOCKS5 CONNECT、UDP ASSOCIATE、HTTP/1 转发与 CONNECT、逐请求 Basic 认证。
+- `server`：`host:port`、`host`（默认 443）、端口段/并集（`host:20000-50000`、`host:443,8443,9000-9100`）、`hy2://`/`hysteria2://` 分享 URI（支持 `sni`、`pinSHA256`、`insecure`、`obfs`、`obfs-password`、`ech` 参数），或 Realms URI `realm://`/`realm+http://`（见 [Realms](docs/realm.md)）。
+- `auth`：密码或 `用户名:密码`。
+- `tls`：`sni`、`ca`、`pinSHA256`、`insecure`、`clientCertificate`/`clientKey`（mTLS）、`ech`（内联 base64/base64 文件/`ech.pem`）；`insecure` 不能绕过 ECH 拒绝；见 [TLS](docs/tls.md)、[ECH](docs/ech.md)。
+- `socks5` / `http`：`listen`、`username`、`password`、`realm`（HTTP）、`disableUDP`（SOCKS5）；同地址共端口。SOCKS5 CONNECT/UDP ASSOCIATE；HTTP/1.1 转发/CONNECT/Upgrade + HTTP/2 h2c（见[代理与限制](#限制与未实现)）。
 - `tcpForwarding` / `udpForwarding`：`listen`、`remote`、`timeout`（UDP 默认 60s，1s–86400s）。
-- `tcpTProxy` / `udpTProxy` / `tcpRedirect`：Linux 透明代理入口，见[透明代理](docs/transparent.md)。
-- `obfs`：`type` 为 `salamander`、`gecko` 或 `plain`；对应密码至少 4 字节，两端必须一致。Gecko 额外支持 `minPacketSize`/`maxPacketSize`（默认 512/1200，≤2048）。
-- `transport.udp`：`hopInterval` 或 `minHopInterval`+`maxHopInterval`（5s–3600s），见[端口跳跃](docs/port-hopping.md)。
-- `quic`：`maxIdleTimeout`（默认 30s，4s–120s）、`keepAlivePeriod`（客户端默认 10s，2s–60s）、`disablePathMTUDiscovery`、`maxIncomingStreams`（默认 1024，8–1000000）、接收窗口（流默认 8 MiB、连接默认 20 MiB；`init*` 必须 ≤ `max*` 且 ≥16 KiB）。
-- `bandwidth`：`up`、`down`、`disableLossCompensation`；整数表示字节/秒，`10 Mbps` 等字符串表示比特/秒，非零速率最低 65536 字节/秒。`congestion.type` 可选 `bbr`（默认）或 `reno`。
+- `tcpTProxy` / `udpTProxy` / `tcpRedirect`：Linux 透明代理；`autoFirewall: true` 自动安装/清理规则；UDP TProxy `[::]` 为双栈；见[透明代理](docs/transparent.md)。
+- `tun`：TUN 模式（`name`、`mtu`、`timeout`、`address`、`route`）；见 [TUN](docs/tun.md)。
+- `realm`：`stunServers`、`stunTimeout`、`punchTimeout`、`heartbeatInterval`、`insecure`、`ipMode`、`portMapping`；见 [Realms](docs/realm.md)。
+- `mimic`：`enabled`、`interface`、`xdpMode`、`path`、`extraArgs`；见 [Mimic](docs/mimic.md)。
+- `obfs`：`type` 为 `salamander`、`gecko` 或 `plain`；Gecko 支持 `minPacketSize`/`maxPacketSize`（默认 512/1200，≤2048）；见 [Gecko](docs/gecko.md)。
+- `transport.udp`：`hopInterval` 或 `minHopInterval`+`maxHopInterval`（5s–3600s）；见[端口跳跃](docs/port-hopping.md)。
+- `quic`：`maxIdleTimeout`（默认 30s，4s–120s）、`keepAlivePeriod`（客户端默认 10s，2s–60s）、`disablePathMTUDiscovery`、`maxIncomingStreams`（默认 1024，8–1000000）、接收窗口（流默认 8 MiB、连接默认 20 MiB；`init*` ≤ `max*` 且 ≥16 KiB）、`disableChromeParrot`（默认 false = 启用 ChromeParrot）、`sockopts.{bindInterface,fwmark,fdControlUnixSocket}`（仅 Linux 客户端）；见 [ChromeParrot](docs/chrome-parrot.md)、[传输与 Socket 选项](docs/network-options.md)。
+- `congestion`：`type` 为 `bbr`（默认）或 `reno`；`bbrProfile` 为 `standard`（默认）/`conservative`/`aggressive`；见 [BBR 与 Brutal](docs/bbr.md)。
+- `bandwidth`：`up`、`down`、`disableLossCompensation`；整数为字节/秒，`10 Mbps` 等字符串为比特/秒，非零速率最低 65536 字节/秒。
 - `lazy`、`fastOpen`：延迟连接与快速打开。
 
 ### 服务端
 
-- `listen`：单个监听地址，默认 `:443`（当前解析为 `0.0.0.0:443`）；不支持端口范围。
-- `tls`：`cert`、`key`、`clientCA`（mTLS）。不支持的字段（如 `sniGuard`、`ech`）会报错。启用 `acme` 时 `tls.cert`/`tls.key` 必须留空；未启用 `acme` 时二者必填。
-- `acme`：`domains`、`email`、`ca`、`dir`、`type`（`http`/`tls`）、`listenHost`、`http.altPort`、`tls.altPort`、`insecure`、`caFile`；见 [ACME](docs/acme.md)。
-- `auth`：`password`、`userpass`（`用户名:密码`，用户名不区分大小写）、`http`（`url`）、`command`（程序路径）。
-  - HTTP 回调向 `auth.http.url` POST 包含 `addr`、`auth`、`tx` 的 JSON，期望 HTTP 200 与 `{"ok":true,"id":"alice"}`；8 秒超时，不跟随重定向。
-  - 命令认证依次传入地址、凭据、速率，退出码为 0 且 stdout（≤1024 字节）作为用户 ID；命令行参数可能被本机其他进程看到。
-- `acl`：`file` 或 `inline`（互斥），按顺序匹配首条规则；`geoip`/`geosite` 数据文件见 [GeoIP/GeoSite](docs/geoip.md)。支持 `direct`、`default`、`reject`，地址可为 IP、CIDR、域名、通配符、`suffix:example.org`、`all`、`geoip:*`、`geosite:*`；可选 `tcp/80-90`、`udp/53`；第三个参数可为直连目标重写 IP（仅非 geo 的 direct/default）。未命中默认直连；白名单需用 `reject(all)` 收尾。
-- `obfs`、`quic`、`congestion`、`bandwidth`：与客户端相同；`ignoreClientBandwidth: true` 忽略客户端带宽声明并改用自适应拥塞控制；`disableUDP: true` 关闭 UDP。
-- `udpIdleTimeout`（默认 60s，2s–600s）、`speedTest`、`trafficStats`、`masquerade`（`string` 或 `file`，文件上限 8 MiB）。
-- `trafficStats`：`listen` 与独立的 `secret`（必须非空）；通过 HTTP `Authorization` 头直接提供密钥。支持 `GET /online`、`GET /traffic`、`GET /traffic?clear=1`、`POST /kick`（请求体为用户 ID 的 JSON 数组）、`GET /`。管理端口为明文 HTTP，建议只在受控本地网络访问。
-- 认证前有 10 秒初始化/认证期限；每个服务端进程最多 64 个 QUIC 连接，每连接最多 128 个并行代理流及 128 个 UDP 会话；每个本地代理监听器最多 256 个连接。
+- `listen`：`IP:port`、`:port`、`[::]:port`，支持端口范围/并集（`:20000-50000`、`[::]:20000-50000`、逗号并集）并自动安装防火墙重定向（Linux），或 Realms URI `realm://...`（见 [Realms](docs/realm.md)）。默认 `:443`；主机名会被拒绝；`mimic` 不能与端口范围同用。
+- `tls`：`cert`、`key`、`clientCA`（mTLS）、`sniGuard`（`dns-san` 默认 / `strict` / `disable`）；静态证书支持热更新；见 [TLS](docs/tls.md)。启用 `acme` 时 `tls.cert`/`tls.key` 必须留空；未启用 `acme` 时二者必填。
+- `acme`：HTTP-01/TLS-ALPN-01/DNS-01、通配符（DNS-01）、Let's Encrypt/staging/ZeroSSL/自定义 directory、EAB、`dir`（未设置时可用 `HYSTERIA_ACME_DIR`，默认 `acme`）、`listenHost`、`http.altPort`/`tls.altPort`、`caFile`/`insecure`；`type` 省略时为 legacy 模式（HTTP-01+TLS-ALPN-01 同时启用，可用 `disableHTTP`/`disableTLSALPN`/`altHTTPPort`/`altTLSALPNPort`），只想用 HTTP-01 请显式写 `type: http`；见 [ACME](docs/acme.md)。
+- `ech`：`keyPath`（`ECH KEYS` 文件）；见 [ECH](docs/ech.md)。
+- `mimic`：外部 Mimic 集成；见 [Mimic](docs/mimic.md)。
+- `auth`：`password`、`userpass`（`用户名:密码`，用户名不区分大小写）、`http`（`url`、`insecure`）、`command`（程序路径）；HTTP 回调 POST `{"addr","auth","tx"}` 期望 200 + `{"ok":true,"id":"..."}`（8 秒超时、不跟随重定向）；命令认证参数为地址、凭据、速率，stdout ≤1024 字节作为用户 ID；见 [传输与认证](docs/network-options.md)。
+- `acl` / `outbounds` / `resolver` / `sniff`：表达式或 legacy ACL、`direct`/`socks5`/`http` 出站、自定义 DNS、HTTP/TLS/QUIC 嗅探、Geo 自动下载；见 [ACL](docs/acl.md)、[GeoIP/GeoSite](docs/geoip.md)。
+- `masquerade`：`type` 为 `404`/`string`/`file`/`proxy`，`listenHTTP`/`listenHTTPS`/`forceHTTPS`；见 [Masquerade](docs/masq.md)。
+- `obfs`、`quic`、`congestion`、`bandwidth`：与客户端相同；`ignoreClientBandwidth: true` 忽略客户端带宽声明并改用自适应控制；`disableUDP: true` 关闭 UDP；`quic.disableStatelessReset` 关闭 stateless reset。
+- `udpIdleTimeout`（默认 60s，2s–600s）、`speedTest`、`trafficStats`。
+- `trafficStats`：`listen` 与独立 `secret`（必须非空）；HTTP `Authorization` 头直接提供密钥；支持 `GET /online`、`GET /traffic`、`GET /traffic?clear=1`、`POST /kick`（用户 ID 的 JSON 数组）、`GET /`。管理端口为明文 HTTP，建议只在受控本地网络访问。
+- 认证前有 10 秒初始化/认证期限；每个服务端进程最多 64 个 QUIC 连接，每连接最多 128 个并行代理流及 128 个 UDP 会话；每个本地代理监听器最多 256 个 TCP 连接；详见 [传输与认证](docs/network-options.md#连接与会话上限)。
 
-## 端口跳跃
+## 新功能专题
 
-客户端在 `server` 中写端口范围或并集，并用 `transport.udp` 控制切换间隔：
+### TUN 模式
 
-```yaml
-server: example.com:20000-50000
-transport:
-  udp:
-    minHopInterval: 15s
-    maxHopInterval: 45s
-```
+客户端 `tun` 段创建虚拟网卡，把 TCP/UDP/ICMP echo 接入 Hysteria 隧道。Linux 完整支持（`ip` 配置地址/MTU/策略路由表 2022 与优先级 9000/9001，清理/冲突检测，端到端测试）；macOS 实验性；Windows 仅 IPv4/手动路由。示例见 [examples/tun.yaml](examples/tun.yaml)，完整字段、路由与限制见 [TUN](docs/tun.md)。
 
-服务端仍只监听单个端口（Rust 服务端不支持 `listen: :20000-50000` 内置端口范围），需要把端口段重定向到监听端口：
+### Realms（UDP 打洞）
 
-```sh
-sudo iptables -t nat -A PREROUTING -i eth0 -p udp --dport 20000:50000 -j REDIRECT --to-ports 8443
-```
+`server`/`listen` 使用 `realm://token@rendezvous/realmID`（HTTPS）或 `realm+http://`（HTTP），通过外部 rendezvous 交换地址、STUN 发现、`HYRLMv1` 打洞后把 socket 交给 QUIC。Rust 客户端 ↔ Rust 服务端、官方客户端 ↔ Rust 服务端、Rust 客户端 ↔ 官方服务端均通过（含 Salamander）。需要外部 rendezvous 服务与 STUN；不支持端口跳跃/Mimic；见 [Realms](docs/realm.md)。
 
-Rust 客户端初始使用第一个端口，之后随机切换到不同端口；官方客户端初始端口随机。完整规则、nftables 示例、验证与限制见[端口跳跃](docs/port-hopping.md)。
+### ECH（客户端与服务端）
 
-## Gecko 混淆
+`hysteria-r ech --public-name ...` 生成密钥；服务端 `ech.keyPath` 终止 ECH，客户端 `tls.ech` 发送 ECH 并在被拒时用服务端 retry configs 自动重试一次；支持密钥轮换、ACME+ECH、ChromeParrot+ECH、官方 `hysteria ech` 密钥。详见 [ECH](docs/ech.md)。
 
-客户端与服务端配置相同的 `obfs.type: gecko` 与密码：
+### Mimic 与 ChromeParrot
 
-```yaml
-obfs:
-  type: gecko
-  gecko:
-    password: "replace-with-a-strong-password"
-    minPacketSize: 512
-    maxPacketSize: 1200
-```
+- Mimic 是外部 eBPF 程序：`mimic.enabled` 时 Hysteria-R 生成过滤器、启动/等待/停止 `mimic`；仅 Linux，不能与端口跳跃/Realms/服务端端口范围同用；未做真实 Mimic 端到端验证；见 [Mimic](docs/mimic.md)。
+- ChromeParrot 是客户端默认启用的 QUIC/TLS 握手指纹模仿，`quic.disableChromeParrot: true` 关闭；与官方结构对齐并有 fixtures/对比工具；见 [ChromeParrot](docs/chrome-parrot.md)。
 
-Gecko 在 Salamander 之上把 QUIC 长头部包拆成 2–8 个随机填充分片，短头部包保持原样；密码至少 4 字节，范围 `minPacketSize ≤ maxPacketSize ≤ 2048`。线格式、重组限制、与端口跳跃/ECH 的关系见[Gecko 混淆](docs/gecko.md)。
+### 拥塞控制与弱网
 
-## 客户端 ECH
+`congestion.bbrProfile` 三档、`bandwidth` 固定速率与 `disableLossCompensation`、`ignoreClientBandwidth`；BBR 三档回环数据与固定速率弱网矩阵见 [BBR 与 Brutal](docs/bbr.md)。
 
-Rust 客户端可用 `tls.ech` 隐藏真实 SNI：
+### ACL、出站、DNS 与嗅探
 
-```yaml
-tls:
-  sni: real.example.com
-  ca: server.crt
-  ech: AEX+DQBBKgAgACBr...AAA=
-```
+表达式规则（`acl.rules`/`rulesFile`）与 legacy 规则统一编译；`geoip()`/`geosite()`/`cidr()`/`domain()`/`suffix()`/`legacy()`、`let`/`in`/`..`/`hijack`；`outbounds` 支持 `direct`/`socks5`/`http`；`resolver` 支持 system/udp/tcp/tls/https；`sniff` 从 HTTP/TLS/QUIC 恢复域名；Geo 数据自动下载并按 `geoUpdateInterval` 刷新。见 [ACL](docs/acl.md)、[GeoIP/GeoSite](docs/geoip.md)。
 
-- 取值可以是内联 base64、base64 文件（单行或折行），或官方 `hysteria ech --public-name ...` 生成的 `ech.pem`（读取 `ECH CONFIGS` 块）；分享 URI 支持 `ech=`。
-- 服务端需要支持 ECH 终止（如官方 Hysteria v2.14.1 的 `ech.keyPath`）；**Rust 服务端未实现 ECH**，配置 `ech` 会报 `unsupported field ech`。
-- ECH 为 fail-closed：配置不匹配、密钥已轮换或服务端未启用时连接直接失败，`tls.insecure` 也不能绕过；当前客户端不会自动使用服务端返回的 retry config。
-- 生成密钥、官方服务端配置、互通与排障见 [ECH](docs/ech.md)。
+### Masquerade 与 HTTP/HTTPS 监听
 
-## Linux 透明代理
+`type: proxy` 反向代理（`rewriteHost`/`xForwarded`/`insecure`/Unix socket）、`listenHTTP`/`listenHTTPS`/`forceHTTPS`、`Alt-Svc`；HTTPS 监听复用静态热更新/ACME 证书与 SNI Guard。见 [Masquerade](docs/masq.md)。
 
-```yaml
-tcpTProxy:
-  listen: :2500
-udpTProxy:
-  listen: :2500
-  timeout: 60s
-# 或只代理 TCP：
-tcpRedirect:
-  listen: :3500
-```
+### TLS、SNI Guard 与证书热更新
 
-- 仅 Linux；配置/修改防火墙需要 root 或 `CAP_NET_ADMIN`，绑定 TProxy 监听本身也需要 `CAP_NET_ADMIN`（TCP Redirect 监听不需要）；TProxy 还需要 mangle `TPROXY` 规则和 `fwmark` 策略路由，Redirect 只需要 nat `REDIRECT`/DNAT。
-- 三个入口是独立监听器，可只启用其一；`:port` 仅 IPv4，`[::]:port` 对 TCP TProxy/TCP Redirect 为双栈、对 UDP TProxy 为 IPv6-only（UDP 双栈需分别运行两个配置/进程）。
-- 不自动配置 iptables/nftables、策略路由或 IP 转发；不实现 TUN。
-- 完整 iptables/nftables 规则、环路避免、回滚与测试见[透明代理](docs/transparent.md)。
+`tls.sniGuard` 默认 `dns-san`（空值等价），支持 `strict`/`disable`；静态证书按 mtime 热更新，失败保留旧证书；ACME 续期/HTTPS 监听同步生效。见 [TLS](docs/tls.md)。
 
-## GeoIP / GeoSite
+### Socket 选项与认证
 
-```yaml
-acl:
-  geoip: geoip.dat
-  geosite: geosite.dat
-  inline:
-    - reject(geoip:private)
-    - reject(geosite:category-ads-all)
-    - reject(geosite:google@ads)
-    - direct(geosite:cn, tcp/443)
-    - reject(geoip:cn)
-    - direct(all)
-```
+`quic.sockopts`（`bindInterface`/`fwmark`/`fdControlUnixSocket`，仅 Linux 客户端）、`quic.disableStatelessReset`（服务端）、`auth.http.insecure`、QUIC 窗口/流参数与连接上限见 [传输与 Socket 选项](docs/network-options.md)。
 
-数据文件为 v2fly `geoip.dat` / `geosite.dat` 格式（protobuf），仓库不内置也不自动下载；`geoip:private` 在无数据文件时使用内置私有网段。规则按顺序首条命中，支持协议/端口、`@attr` 属性过滤（AND）；`geoip:`/`geosite:` 与 IP 重写互斥。数据来源、完整语义、错误信息与限制见 [GeoIP/GeoSite](docs/geoip.md)。
+### 服务端端口段与透明代理自动防火墙
 
-## ACME 自动证书
+- 服务端 `listen: :20000-50000` 绑定首个端口并自动安装 nftables/iptables 重定向（退出清理；`HYSTERIA_FIREWALL_BACKEND` 可强制后端）；官方双向互通；见[端口跳跃](docs/port-hopping.md)。
+- `tcpTProxy`/`udpTProxy`/`tcpRedirect` 支持 `autoFirewall: true`（通配监听、Linux、排除服务端地址/端口与私有网段、清理）；UDP TProxy `[::]` 双栈；与 Gecko/ECH/端口跳跃组合验证；见[透明代理](docs/transparent.md)。
 
-服务端可配置 ACME 自动申请并续期证书，无需预置 `tls.cert`/`tls.key`：
+### 代理增强（HTTP/2 与 Upgrade）
 
-```yaml
-listen: :443
-acme:
-  domains:
-    - example.com
-    - www.example.com
-  email: admin@example.com
-  ca: letsencrypt        # letsencrypt（默认）/ staging / 自定义 ACME directory URL
-  dir: acme              # 账号与证书缓存目录，默认 acme
-  type: http             # http（HTTP-01）或 tls（TLS-ALPN-01）
-  http:
-    altPort: 80
-```
-
-- 支持 HTTP-01（默认 TCP 80）与 TLS-ALPN-01（默认 TCP 443，可与 QUIC UDP 443 共存）；挑战监听独立于 QUIC `listen`，由 `listenHost` 与 `altPort` 控制。
-- 不支持 DNS-01、通配符证书、ZeroSSL/EAB；`acme` 与静态 `tls.cert`/`tls.key` 互斥，没有静态证书兜底。
-- `check --server` 只做纯配置校验，不联网、不绑定端口；证书申请与续期在 `server` 启动后由后台任务完成，事件输出到 stderr。首次签发是异步的：`server ready` 不代表证书已就绪，无缓存首次启动时客户端需稍后重试（有缓存则启动即加载）。
-- Pebble 端到端验证与完整字段说明见 [ACME](docs/acme.md)。
+本地 HTTP 代理在明文 TCP 单监听上自动识别 HTTP/1.1 与 HTTP/2（仅 h2c prior knowledge）：支持 CONNECT、普通转发、HTTP/1.1 Upgrade（101 双向桥接）、HTTP/2 extended CONNECT（仅 websocket 映射为 HTTP/1.1 Upgrade）；逐请求 Basic 认证，h2 407 后连接可继续使用。**这些是 Hysteria-R 超出上游 v2.14.1 的增强**（上游 HTTP 代理仅 HTTP/1.1 且剥离 Upgrade）；限制与差异见[限制与未实现](#限制与未实现)。
 
 ## 验证
 
@@ -253,91 +225,144 @@ cargo test --release --locked
 cargo test --release --locked --test network -- --ignored --nocapture
 ```
 
-- 常规测试使用临时证书和动态端口；`tests/features.rs` 覆盖 Gecko 与端口跳跃；`tests/acl_geo.rs` 覆盖 GeoIP/GeoSite；`tests/transparent.rs` 在私有 netns 中运行（无权限时自动 skip）；`tests/acme.rs` 覆盖配置校验与可选 Pebble 端到端（无 Pebble 时跳过）。
-- 弱网实验在回环网络模拟延迟和丢包，不改动系统路由或防火墙；结果见[兼容性记录](docs/compatibility.md#本地弱网实验)。
-- 官方 v2.14.1 互通测试默认 ignored，需要 `HYSTERIA_OFFICIAL`：
+- 常规测试使用临时证书与动态端口；Linux 专属测试（`transparent`、`tun`、`mimic`、`interop_netops`）在 macOS/Windows 通过 `#![cfg(target_os = "linux")]` 编译为空；`interop*` 在未设置 `HYSTERIA_OFFICIAL` 时自动跳过；ACME 的 Pebble 用例在无 Pebble 时自动跳过。
+- 官方 v2.14.1 互通（需要 `HYSTERIA_OFFICIAL=/tmp/hysteria-official`；netns 用例需要 `unshare -Urn` 与 `nft`/`iptables`）：
 
 ```sh
-HYSTERIA_OFFICIAL=/tmp/hysteria-official \
-  cargo test --release --locked --test interop -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test interop -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test interop_ech -- --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test chrome_parrot -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test realm -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test interop_netops -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test interop_v04 -- --ignored --nocapture --test-threads=1
 ```
 
-互通矩阵（默认 QUIC、Salamander、Gecko、端口跳跃、ECH 客户端）与限制见[兼容性记录](docs/compatibility.md)。
+- ACME Pebble 端到端（自动发现 `PEBBLE_BIN`、`/tmp/gobin/pebble` 或 `go env GOPATH` 下的 Pebble test 目录；不存在时跳过）：
+
+```sh
+PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme -- --nocapture
+PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme_dns -- --nocapture
+```
+
+- 本机验证结果：全量 **528 passed + 37 ignored**；官方互通 interop **9/9**、ech **11/11**、interop_ech **4/4**、chrome_parrot 官方 **4/4**、realm 官方 **3/3**、interop_netops 官方 **7/7**（含 3 helper）、interop_v04 **8/8**（7 官方 + 1 helper）、ACME Pebble **15 + 6**、TUN **6 + 1**、transparent **16 + 1**、network **3 + 2**；详细矩阵与弱网数据见[兼容性记录](docs/compatibility.md)。24 个示例配置已用构建出的二进制逐个 `check`/`check --server` 校验通过（自签证书、`ech` 生成的 `ech.pem` 与 Geo 数据放在临时目录，不提交）。
+- 运行时冒烟（无需 root/外部服务）：`python3 scripts/runtime_smoke.py --binary target/release/hysteria-r`；发布脚本自测：`python3 scripts/test_release_tooling.py`。
 
 ## CI/CD 与发布
 
-仓库：[kaecho/Hysteria-R](https://github.com/kaecho/Hysteria-R)。
+仓库：[kaecho/Hysteria-R](https://github.com/kaecho/Hysteria-R)。v0.4.0 的 CI/CD 配置已写入工作区；**GitHub 上的 macOS/Windows/musl CI 与 GHCR 首次推送尚未实际执行**，待 v0.4.0 推送/tag 后验证。以下为配置与本地已验证内容。
 
 ### CI
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) 在分支 push、Pull Request 和手动触发时运行，权限只读、同一 ref 的旧运行会取消：
+[.github/workflows/ci.yml](.github/workflows/ci.yml) 在分支 push、Pull Request 与手动触发时运行（只读权限，同 ref 取消旧运行）：
 
-- `fmt`：`cargo fmt --check`
-- `clippy`：`cargo clippy --locked --all-targets -- -D warnings`
-- `test`：`cargo test --release --locked`
-- `docker`：构建 [Dockerfile](Dockerfile) 并在本地冒烟测试镜像（不推送仓库）
+- `fmt`：`cargo fmt --check`；`clippy`：`cargo clippy --locked --all-targets -- -D warnings`；
+- `test`：Linux `cargo test --release --locked` + 构建 release 二进制 + `scripts/runtime_smoke.py` 运行时冒烟；
+- `runtime-macos`：`macos-26`（arm64）与 `macos-26-intel`（x86_64）跑完整测试 + 运行时冒烟；
+- `runtime-windows`：`windows-2025`（x86_64）跑完整测试 + 运行时冒烟；
+- `musl`：在 `ubuntu-24.04` 与 `ubuntu-24.04-arm` 上用 `musl-tools` 构建静态 `x86_64-unknown-linux-musl`/`aarch64-unknown-linux-musl`，校验无 `PT_INTERP`、打包/校验并跑运行时冒烟；
+- `tooling`：`scripts/test_release_tooling.py` 自测发布工具（ELF/Mach-O/PE 格式、打包、校验和）+ 元数据/打包冒烟；
+- `docker`：构建源码 [Dockerfile](Dockerfile) 并冒烟；用 stub 校验 [Dockerfile.release](Dockerfile.release) 布局。
 
-工具链固定为 Rust 1.101.0，action 版本固定；依赖更新由 [.github/dependabot.yml](.github/dependabot.yml) 每周分组提交。
+工具链固定为 Rust 1.101.0，action 版本固定；[.github/dependabot.yml](.github/dependabot.yml) 每周分组更新 GitHub Actions（工具链与基础镜像刻意不自动升级）。
 
 ### Release
 
 [.github/workflows/release.yml](.github/workflows/release.yml) 在推送 `v*` tag 或手动 `workflow_dispatch` 时运行：
 
-1. `prepare`：校验 tag 与 `Cargo.toml` 版本、`Cargo.lock` 一致（tag 必须是 `v<version>`，例如 `v0.3.0`），并拒绝 tag 指向非当前提交的情况；预发布版本（如 `0.4.0-rc.1`）发布为 pre-release 且不替换 latest。
-2. `build`：在 5 个平台构建并打包：Linux x86_64（Ubuntu 24.04，glibc 2.39 基线）、Linux aarch64、macOS x86_64、macOS arm64、Windows x86_64。
-3. `publish`：生成 `SHA256SUMS`，校验所有产物，发布 GitHub Release 并设为 latest（稳定版）。
+1. `prepare`：校验 tag 与 `Cargo.toml`/`Cargo.lock` 一致（tag 必须是 `v<version>`，如 `v0.4.0`）；预发布版本（如 `0.4.0-rc.1`）发布为 pre-release 且不替换 latest。
+2. `build`：构建 7 个目标并打包：Linux x86_64/aarch64（glibc，Ubuntu 24.04 基线，要求 glibc 2.39+）、Linux x86_64/aarch64（静态 musl，无 glibc 依赖）、macOS x86_64/arm64、Windows x86_64。
+3. `publish`：生成 `SHA256SUMS`、校验全部归档（格式/架构/musl 静态链接，并实际运行 Linux x86_64 的 glibc 与 musl 二进制及运行时冒烟），发布 GitHub Release 并设为 latest（稳定版）。
+4. `image`：在 Release 校验通过后，用原生 Linux 二进制组装并推送多架构镜像 `ghcr.io/kaecho/hysteria-r`（`linux/amd64`、`linux/arm64`；仅该 job 有 `packages: write`）。
 
-发布资产命名：
+发布资产（7 个归档 + `SHA256SUMS`）：
 
 ```text
-hysteria-r_0.3.0_linux_x86_64.tar.gz
-hysteria-r_0.3.0_linux_aarch64.tar.gz
-hysteria-r_0.3.0_macos_x86_64.tar.gz
-hysteria-r_0.3.0_macos_aarch64.tar.gz
-hysteria-r_0.3.0_windows_x86_64.zip
+hysteria-r_0.4.0_linux_x86_64.tar.gz        # glibc 2.39+
+hysteria-r_0.4.0_linux_x86_64-musl.tar.gz   # 静态 musl
+hysteria-r_0.4.0_linux_aarch64.tar.gz       # glibc 2.39+
+hysteria-r_0.4.0_linux_aarch64-musl.tar.gz  # 静态 musl
+hysteria-r_0.4.0_macos_x86_64.tar.gz
+hysteria-r_0.4.0_macos_aarch64.tar.gz
+hysteria-r_0.4.0_windows_x86_64.zip
 SHA256SUMS
 ```
 
-压缩包内包含 `hysteria-r`（Windows 为 `hysteria-r.exe`）、`README.md`、`LICENSE.upstream.md` 以及 `examples/server.yaml`、`examples/client.yaml`。下载后校验：
+归档内包含 `hysteria-r`（Windows 为 `hysteria-r.exe`）、`README.md`、`LICENSE.upstream.md` 以及 `examples/server.yaml`、`examples/client.yaml`。下载后校验：
 
 ```sh
 sha256sum -c SHA256SUMS        # Linux
 shasum -a 256 -c SHA256SUMS    # macOS
 ```
 
-Linux 二进制在 Ubuntu 24.04 上构建，要求 glibc 2.39+；更旧的发行版请使用 Docker 或自行构建。
+Linux 旧发行版（glibc < 2.39、Alpine 等）请使用 `linux_*_musl` 静态产物。
+
+### GHCR 镜像
+
+```sh
+docker pull ghcr.io/kaecho/hysteria-r:0.4.0
+docker pull ghcr.io/kaecho/hysteria-r:latest      # 仅稳定版更新 latest
+```
+
+镜像由各平台原生 Linux 二进制组装（[Dockerfile.release](Dockerfile.release)，运行时 `debian:trixie-slim` + `ca-certificates`/`tzdata`，入口 `hysteria-r`，默认工作目录 `/etc/hysteria-r`）。标签：`0.4.0`、`v0.4.0`，稳定版额外更新 `latest`；预发布只推版本标签，不移动 `latest`。镜像发布在 GitHub Release 校验通过之后。
 
 ### Docker 与本地发布辅助
 
 ```sh
-docker build -t hysteria-r:local .
+docker build -t hysteria-r:local .          # 从源码构建（Dockerfile）
 docker run --rm hysteria-r:local version
 docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
   hysteria-r:local server -c /etc/hysteria-r/server.yaml
 ```
 
-镜像为多阶段构建，运行时包含 `ca-certificates` 与 `tzdata`，入口为 `hysteria-r`，默认以 root 运行（TProxy/低端口需要；仅用高端口时可用 `--user` 或降权）。[Makefile](Makefile) 提供 `make check`、`make build`、`make package`、`make release-local`、`make test-network`、`make docker` 等本地辅助目标，发布脚本在 [scripts/](scripts/)。
+[Makefile](Makefile) 提供 `make check`、`make build`、`make package`、`make package-musl`、`make release-local`、`make release-local-musl`、`make verify-all`（校验 7 个归档）、`make runtime-smoke`、`make test-tooling`、`make test-network`、`make docker` 等本地辅助目标；发布脚本在 [scripts/](scripts/)。
+
+**本地已验证（ci-dev2）**：`scripts/runtime_smoke.py` 在 Linux 上对 glibc 二进制与本地交叉构建的 x86_64 musl 静态二进制均通过（ping/speedtest/TCP/UDP）；本地用 Rust 1.101 + musl 交叉工具链构建 x86_64-musl、aarch64-musl 均成功（静态 ELF、无解释器；aarch64 仅格式校验）；`scripts/test_release_tooling.py` 9 项通过；stub 打包/校验 7 资产通过。GitHub 上的 macOS/Windows/musl CI 与 GHCR 首次推送待 v0.4.0 验证。
 
 ## 限制与未实现
 
-以下功能尚未实现或仅部分实现，请勿按上游完整能力预期：
+以下为 v0.4.0 已知限制、与上游的差异或未验证项，请勿按上游完整能力预期：
 
-- **传输与混淆**：TUN、Realms、Mimic、ChromeParrot（QUIC 指纹模仿）、服务端 ECH、完整 Brutal 包级调度与定制 BBR 三档参数；Salamander/Gecko 之外的混淆类型。
-- **代理与系统集成**：HTTP 反向代理、SOCKS5 BIND、SOCKS 层分片、HTTP/2 入站、HTTP Upgrade；Windows/macOS 的透明代理；FD 控制（`fdControlUnixSocket`）、`bindInterface`/`fwmark` 等出站 socket 选项；自动防火墙/路由管理。
-- **ACL 与 DNS**：表达式 ACL（`acl.rules`）、`acl test`/`acl translate`、出站列表（SOCKS5/HTTP outbounds）、协议嗅探；自定义 DNS/resolver 与 DNS 出站；GeoIP/GeoSite 自动下载与更新。
-- **TLS/证书**：DNS-01/通配符证书、ZeroSSL/EAB、静态证书热更新、SNI Guard；服务端 ECH；ECH 客户端不会自动使用 retry config。ACME 的证书缓存目录不做多进程协调。
-- **协议与传输细节**：服务端内置端口范围与自动防火墙；UDP TProxy 的 `[::]:port` 仅 IPv6（UDP 双栈需两个配置/进程）且单包上限 4096 字节；官方客户端关闭 ChromeParrot 后与 Rust 服务端的 UDP 协商例外（见[兼容性记录](docs/compatibility.md)）。
-- **CLI**：`ech`、`acl`、`qr` 等上游子命令；`--qr` 分享；完整上游参数覆盖；配置字段严格区分大小写且拒绝未知字段。
-- **平台与发布**：仅在 Linux x86_64 上做过完整功能验证；macOS/Windows 仅参与编译与发布矩阵，未做运行测试；Linux 发布包要求 glibc 2.39+。
+- **代理协议边界**：
+  - 本地 HTTP 代理的非 CONNECT `https://` 绝对 URI 不支持（请使用 CONNECT）；CONNECT 目标必须显式写 `host:port`（上游无端口默认 80）。
+  - HTTP/1.1 Upgrade、HTTP/2 h2c（prior knowledge）、HTTP/2 extended CONNECT（仅 websocket）是 Hysteria-R 的**增强**，超出上游 v2.14.1（上游仅 HTTP/1.1 且剥离 Upgrade）；本地代理无 TLS/ALPN h2，`Upgrade: h2c` 不升级（按普通 HTTP/1.1 处理）。
+  - SOCKS5 BIND 返回 code 7、UDP 分片（FRAG≠0）丢弃且不重组——与上游一致的不支持项；SOCKS5 UDP ASSOCIATE 正常。
+  - 不支持本地代理的 HTTP/3；HTTP/2 仅 h2c prior knowledge；不提供 WebSocket 之外的 extended CONNECT 协议。
+- **平台与系统集成**：
+  - 完整功能验证仅在 Linux x86_64；macOS/Windows 的运行时测试与冒烟已加入 CI 配置，待 v0.4.0 验证。
+  - 透明代理仅 Linux；Windows/macOS 不支持透明代理；UDP TProxy 单包上限 4096 字节；不代理 ICMP。
+  - TUN：Linux 完整支持；macOS 实验性（未在 CI 验证）；Windows 仅 IPv4/手动路由（无 IPv6/自动路由）；不重组 IP 分片；UDP >4096 丢弃；最多 256 TCP 流/128 UDP 会话。
+  - Mimic 仅 Linux，依赖外部二进制/内核 eBPF，未做真实 Mimic 端到端验证；与端口跳跃/Realms/服务端端口范围互斥。
+- **Realms**：仅 UDP 打洞、单对端地址、无中继回退；依赖外部 rendezvous 服务与 STUN；不支持端口跳跃/Mimic；NAT 类型不兼容时可能失败；`portMapping` 尽力而为；Realms 与 TUN/透明代理等组合未验证。
+- **ECH/TLS**：
+  - 服务端 ECH 仅在 QUIC 端点终止；`masquerade.listenHTTPS` 不启用 ECH；ECH 密钥不热重载（轮换需合并旧/新密钥并重启）；HRR 路径未自动化覆盖；ECH+Gecko 未验证。
+  - SNI Guard 默认 `dns-san`；无 SNI 连接在 `dns-san`/`strict` 下被拒绝（上游会回退本机 IP 匹配）；IP/无 SNI 自签场景需 `sniGuard: disable`。
+  - 静态证书热更新按 mtime 判断；ACME 不使用静态热更新。
+- **ACME**：单证书（不按 SNI 分证书）；通配符仅 DNS-01；不支持 `namedotcom`；无静态证书兜底；首次签发在启动时同步等待（默认最多 120s）；DNS 传播检查依赖解析器与提供商 API；ACME+ECH 的 Pebble 端到端结果见兼容性记录。
+- **ACL/DNS/Geo**：表达式为 expr-lang 子集（无闭包/谓词/`if` 块/时间函数）；`matches` 用 Rust regex；GeoSite 仅匹配域名（IP 字面量需配合嗅探）；Geo 自动下载默认访问 `cdn.jsdelivr.net`；显式路径不自动更新；`acl test` 不模拟嗅探；`acl test` 拒绝 port 0/空 host（上游接受）且错误文案为 Rust 风格。
+- **BBR/Brutal**：BBR 是适配 Quinn 回调的移植，非逐包/逐字节复现上游；Brutal 未逐字节复现 Go 包级调度；1 MB 短传输在 250 ms/5% 下方差大；v0.4.0 未重跑完整官方弱网对照与 10 Gbps 级测试；回环 profile 数据不代表公网。
+- **代理增强的兼容性**：HTTP/2/Upgrade 仅本地代理增强；`masquerade.listenHTTPS` 仅 HTTP/1.1；HTTP/3 伪装站点不处理 `CONNECT`。
+- **CLI 与上游差异**：`ping` 无地址时输出 `RTT X.XX ms`（fork 兼容；有地址为 TCP connect 时间）；`speedtest` 默认按时间 10 秒（`--data-size 0` 仍按时间）；`cert` 默认 host 为系统主机名（失败回退 localhost），`--valid-for` 支持 humantime（含 `d`）；`check-update` 使用 GitHub Releases API（上游更新 API 不同）；`acl test` 拒绝 port 0/空 host；`--log-level/--log-format` 不改变 ready 裸 stderr 行；调试 env 在未显式指定日志级别时提升默认级别。未实现的上游 CLI 细节以最终帮助为准。
+- **服务端/管理**：管理 API 为明文 HTTP，缺少 `/dump/streams`；无每用户带宽配额；`trafficStats` 需独立密钥；`auth.command` 参数在进程列表可见；`auth.http` 超时 8 秒（上游 10 秒）。
+- **未实现/未覆盖**：本地代理的 HTTP/2/Upgrade 为超出上游的扩展（上游仅 HTTP/1.1 且剥离 Upgrade）；SOCKS5 BIND/UDP 分片与上游一致地不支持/忽略；无 DNS 出站（仅 ACL 前置 resolver）；无 TUN 服务端；Windows/macOS 不支持透明代理；10 Gbps 级基准与完整官方弱网矩阵未重跑；部分跨特性组合（如 Mimic+ChromeParrot、TUN+Realms、ECH+Gecko、ACME+mTLS 端到端）未验证。
+- **发布**：GitHub Actions 的 macOS/Windows/musl 运行与 GHCR 首次发布尚未在 GitHub 上实际执行；Linux glibc 产物要求 glibc 2.39+（旧发行版用 musl 静态产物）。
 
 ## 文档
 
 - [兼容性记录与测试结果](docs/compatibility.md)
+- [TUN 模式](docs/tun.md)
+- [Realms](docs/realm.md)
+- [ECH（客户端与服务端）](docs/ech.md)
+- [Mimic](docs/mimic.md)
+- [ChromeParrot](docs/chrome-parrot.md)
+- [BBR 三档与 Brutal 调优](docs/bbr.md)
+- [ACL、出站、DNS 与嗅探](docs/acl.md)
+- [GeoIP / GeoSite](docs/geoip.md)
+- [Masquerade 与 HTTP/HTTPS 监听](docs/masq.md)
+- [TLS、SNI Guard 与证书热更新](docs/tls.md)
+- [传输、Socket 选项与认证](docs/network-options.md)
 - [端口跳跃](docs/port-hopping.md)
 - [Gecko 混淆](docs/gecko.md)
-- [客户端 ECH](docs/ech.md)
 - [Linux 透明代理](docs/transparent.md)
-- [GeoIP / GeoSite ACL](docs/geoip.md)
 - [ACME 自动证书](docs/acme.md)
 - [可行性调查（历史）](docs/feasibility.md)
 - [更新日志](CHANGELOG.md)
@@ -345,7 +370,7 @@ docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
 
 ## 库接口
 
-[Client](src/client.rs) 可克隆。TCP 隧道实现 Tokio 的异步读写接口；每个 UDP 关联由 [UdpSession](src/udp.rs) 管理，释放对象即移除会话。服务端使用 `Server::bind(config).await?.run().await`；嵌入已有监听器时可调用 `serve_proxy`。
+[Client](src/client.rs) 可克隆。TCP 隧道实现 Tokio 的异步读写接口；每个 UDP 关联由 [UdpSession](src/udp.rs) 管理，释放对象即移除会话。服务端使用 `Server::bind(config).await?.run().await`；嵌入已有监听器时可调用 `serve_proxy`。v0.4.0 还公开了 `tun::TunServer`、`outbound::Engine`（Resolver→ACL→Outbound 管线与 `acl_test`）、`ech::{generate,load_keys}`、`policy::translate_legacy_acl`、`firewall` 与 `transparent` 辅助接口。
 
 ```rust
 use hysteria_r::{Client, config};

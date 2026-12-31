@@ -16,7 +16,12 @@ use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, Once,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -56,8 +61,8 @@ const PRIVATE_CIDRS: &[&str] = &[
 /// `normalizeHost`.
 pub(crate) fn normalize_host(host: &str) -> Cow<'_, str> {
     let host = host.trim_end_matches('.');
-    if host.bytes().any(|b| b.is_ascii_uppercase()) {
-        Cow::Owned(host.to_ascii_lowercase())
+    if host.chars().any(char::is_uppercase) {
+        Cow::Owned(host.to_lowercase())
     } else {
         Cow::Borrowed(host)
     }
@@ -356,14 +361,30 @@ impl GeoIpMatcher {
         self.inverse
     }
 
-    /// Match an address. IPv4-mapped IPv6 addresses are treated as IPv4.
-    pub fn matches(&self, ip: IpAddr) -> bool {
-        let ip = ip.to_canonical();
-        let found = match ip {
+    /// Whether the address is inside the entry's CIDRs, ignoring `inverse`.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match ip.to_canonical() {
             IpAddr::V4(v4) => contains_range(&self.ranges4, u128::from(u32::from(v4))),
             IpAddr::V6(v6) => contains_range(&self.ranges6, u128::from(v6)),
-        };
-        found != self.inverse
+        }
+    }
+
+    /// Match an address. IPv4-mapped IPv6 addresses are treated as IPv4.
+    pub fn matches(&self, ip: IpAddr) -> bool {
+        self.contains(ip) != self.inverse
+    }
+
+    /// Match a host that may have both an IPv4 and an IPv6 address. Mirrors
+    /// upstream `geoipMatcher.Match`: if either address is in the entry, the
+    /// result is `!inverse`; otherwise it is `inverse`.
+    pub fn matches_host(
+        &self,
+        ipv4: Option<std::net::Ipv4Addr>,
+        ipv6: Option<std::net::Ipv6Addr>,
+    ) -> bool {
+        let hit = ipv4.is_some_and(|ip| self.contains(IpAddr::V4(ip)))
+            || ipv6.is_some_and(|ip| self.contains(IpAddr::V6(ip)));
+        hit != self.inverse
     }
 }
 
@@ -744,6 +765,490 @@ impl<'a> Reader<'a> {
         }
         self.pos += len;
         Ok(())
+    }
+}
+
+/// Default URL for the GeoIP database (Loyalsoldier v2ray-rules-dat).
+pub const DEFAULT_GEOIP_URL: &str =
+    "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat";
+/// Default URL for the GeoSite database (Loyalsoldier v2ray-rules-dat).
+pub const DEFAULT_GEOSITE_URL: &str =
+    "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat";
+/// Default refresh interval for auto-downloaded databases.
+pub const DEFAULT_GEO_UPDATE_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Default file name for an auto-downloaded GeoIP database.
+pub const DEFAULT_GEOIP_FILE: &str = "geoip.dat";
+/// Default file name for an auto-downloaded GeoSite database.
+pub const DEFAULT_GEOSITE_FILE: &str = "geosite.dat";
+
+const MAX_GEO_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone)]
+enum GeoSource {
+    /// No database configured: geo rules fail with "not available" (legacy
+    /// `Policy::new` behaviour).
+    Disabled,
+    /// Explicit user-provided file; never downloaded or refreshed.
+    Explicit(PathBuf),
+    /// Auto-downloaded file, refreshed when older than the update interval.
+    Auto { path: PathBuf, url: String },
+}
+
+/// Loads GeoIP/GeoSite databases, optionally downloading and refreshing them
+/// from the built-in Loyalsoldier URLs.
+///
+/// Behaviour mirrors upstream `utils.GeoLoader`:
+/// - Explicit paths are loaded as-is; missing/corrupt files are errors.
+/// - Empty paths (auto mode) use `geoip.dat`/`geosite.dat` in the working
+///   directory. The file is downloaded when missing, empty, unparseable, or
+///   older than `geoUpdateInterval` (default 7 days). Downloads go to a
+///   temporary file, are checked by parsing them, and are renamed into place.
+///   If a download or check fails, an existing file is used as a fallback.
+/// - `HYSTERIA_GEOIP_URL` / `HYSTERIA_GEOSITE_URL` override the download URLs
+///   (useful for mirrors and tests).
+///
+/// The `offline` flag is used by configuration validation (`check --server`):
+/// auto mode then loads an existing file if possible but never touches the
+/// network.
+pub struct GeoLoader {
+    geoip: GeoSource,
+    geosite: GeoSource,
+    update_interval: Duration,
+    offline: AtomicBool,
+    geoip_cache: Mutex<Option<Arc<GeoIpDb>>>,
+    geosite_cache: Mutex<Option<Arc<GeoSiteDb>>>,
+}
+
+impl std::fmt::Debug for GeoLoader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeoLoader")
+            .field("geoip", &self.geoip)
+            .field("geosite", &self.geosite)
+            .field("update_interval", &self.update_interval)
+            .field("offline", &self.is_offline())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GeoLoader {
+    /// Legacy mode: explicit paths only; missing paths make geo rules fail with
+    /// "not available" (no auto-download).
+    pub fn legacy(geoip: Option<PathBuf>, geosite: Option<PathBuf>) -> Self {
+        Self {
+            geoip: geoip.map_or(GeoSource::Disabled, GeoSource::Explicit),
+            geosite: geosite.map_or(GeoSource::Disabled, GeoSource::Explicit),
+            update_interval: DEFAULT_GEO_UPDATE_INTERVAL,
+            offline: AtomicBool::new(false),
+            geoip_cache: Mutex::new(None),
+            geosite_cache: Mutex::new(None),
+        }
+    }
+
+    /// Auto mode with default file names and URLs.
+    pub fn auto() -> Self {
+        Self {
+            geoip: GeoSource::Auto {
+                path: PathBuf::from(DEFAULT_GEOIP_FILE),
+                url: DEFAULT_GEOIP_URL.to_owned(),
+            },
+            geosite: GeoSource::Auto {
+                path: PathBuf::from(DEFAULT_GEOSITE_FILE),
+                url: DEFAULT_GEOSITE_URL.to_owned(),
+            },
+            update_interval: DEFAULT_GEO_UPDATE_INTERVAL,
+            offline: AtomicBool::new(false),
+            geoip_cache: Mutex::new(None),
+            geosite_cache: Mutex::new(None),
+        }
+    }
+
+    /// Build a loader from an ACL configuration for normal server operation.
+    /// Explicit paths are used as-is; empty paths enable auto-download.
+    pub fn from_acl(acl: &crate::config::Acl) -> Result<Self> {
+        Self::from_acl_mode(acl, false)
+    }
+
+    /// Build a loader for configuration validation: auto-download is disabled
+    /// and existing files are used when present.
+    pub fn from_acl_validate(acl: &crate::config::Acl) -> Result<Self> {
+        Self::from_acl_mode(acl, true)
+    }
+
+    fn from_acl_mode(acl: &crate::config::Acl, offline: bool) -> Result<Self> {
+        let interval = match acl.geo_update_interval.as_deref() {
+            None => DEFAULT_GEO_UPDATE_INTERVAL,
+            Some(raw) => {
+                let parsed = humantime::parse_duration(raw)
+                    .with_context(|| format!("invalid acl.geoUpdateInterval {raw:?}"))?;
+                if parsed.is_zero() {
+                    DEFAULT_GEO_UPDATE_INTERVAL
+                } else {
+                    parsed
+                }
+            }
+        };
+        let geoip_url = std::env::var("HYSTERIA_GEOIP_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_GEOIP_URL.to_owned());
+        let geosite_url = std::env::var("HYSTERIA_GEOSITE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_GEOSITE_URL.to_owned());
+        Ok(Self {
+            geoip: match &acl.geoip {
+                Some(path) => GeoSource::Explicit(path.clone()),
+                None => GeoSource::Auto {
+                    path: PathBuf::from(DEFAULT_GEOIP_FILE),
+                    url: geoip_url,
+                },
+            },
+            geosite: match &acl.geosite {
+                Some(path) => GeoSource::Explicit(path.clone()),
+                None => GeoSource::Auto {
+                    path: PathBuf::from(DEFAULT_GEOSITE_FILE),
+                    url: geosite_url,
+                },
+            },
+            update_interval: interval,
+            offline: AtomicBool::new(offline),
+            geoip_cache: Mutex::new(None),
+            geosite_cache: Mutex::new(None),
+        })
+    }
+
+    /// Override the target paths used by auto-download (mainly for tests).
+    pub fn with_auto_paths(mut self, geoip: PathBuf, geosite: PathBuf) -> Self {
+        self.geoip = match self.geoip {
+            GeoSource::Auto { url, .. } => GeoSource::Auto { path: geoip, url },
+            other => other,
+        };
+        self.geosite = match self.geosite {
+            GeoSource::Auto { url, .. } => GeoSource::Auto { path: geosite, url },
+            other => other,
+        };
+        self
+    }
+
+    /// Override the download URLs.
+    pub fn with_urls(mut self, geoip_url: &str, geosite_url: &str) -> Self {
+        if let GeoSource::Auto { path, .. } = &self.geoip {
+            self.geoip = GeoSource::Auto {
+                path: path.clone(),
+                url: geoip_url.to_owned(),
+            };
+        }
+        if let GeoSource::Auto { path, .. } = &self.geosite {
+            self.geosite = GeoSource::Auto {
+                path: path.clone(),
+                url: geosite_url.to_owned(),
+            };
+        }
+        self
+    }
+
+    /// Override the refresh interval.
+    pub fn with_update_interval(mut self, interval: Duration) -> Self {
+        self.update_interval = interval;
+        self
+    }
+
+    /// Set offline (validate-only) mode.
+    pub fn with_offline(self, offline: bool) -> Self {
+        self.set_offline(offline);
+        self
+    }
+
+    /// Toggle offline (validate-only) mode.
+    pub fn set_offline(&self, offline: bool) {
+        self.offline.store(offline, Ordering::SeqCst);
+    }
+
+    pub fn update_interval(&self) -> Duration {
+        self.update_interval
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.offline.load(Ordering::SeqCst)
+    }
+
+    /// True when GeoIP uses auto-download (path was empty in the config).
+    pub fn auto_geoip(&self) -> bool {
+        matches!(self.geoip, GeoSource::Auto { .. })
+    }
+
+    /// True when GeoSite uses auto-download (path was empty in the config).
+    pub fn auto_geosite(&self) -> bool {
+        matches!(self.geosite, GeoSource::Auto { .. })
+    }
+
+    pub fn geoip_path(&self) -> Option<&Path> {
+        match &self.geoip {
+            GeoSource::Explicit(path) | GeoSource::Auto { path, .. } => Some(path),
+            GeoSource::Disabled => None,
+        }
+    }
+
+    pub fn geosite_path(&self) -> Option<&Path> {
+        match &self.geosite {
+            GeoSource::Explicit(path) | GeoSource::Auto { path, .. } => Some(path),
+            GeoSource::Disabled => None,
+        }
+    }
+
+    pub fn cached_geoip(&self) -> Option<Arc<GeoIpDb>> {
+        self.geoip_cache.lock().unwrap().clone()
+    }
+
+    pub fn cached_geosite(&self) -> Option<Arc<GeoSiteDb>> {
+        self.geosite_cache.lock().unwrap().clone()
+    }
+
+    /// Load the GeoIP database, downloading/refreshing it in auto mode.
+    pub fn load_geoip(&self) -> Result<Arc<GeoIpDb>> {
+        if let Some(db) = self.cached_geoip() {
+            return Ok(db);
+        }
+        let db = match &self.geoip {
+            GeoSource::Disabled => bail!("GeoIP database not available; configure acl.geoip"),
+            GeoSource::Explicit(path) => Arc::new(GeoIpDb::load(path)?),
+            GeoSource::Auto { path, url } => {
+                if self.is_offline() {
+                    match GeoIpDb::load(path) {
+                        Ok(db) => Arc::new(db),
+                        Err(err) => {
+                            bail!("GeoIP database not available (auto-download deferred): {err:#}")
+                        }
+                    }
+                } else {
+                    ensure_auto_geoip(path, url, self.update_interval)
+                        .context("GeoIP database not available")?
+                }
+            }
+        };
+        *self.geoip_cache.lock().unwrap() = Some(db.clone());
+        Ok(db)
+    }
+
+    /// Load the GeoSite database, downloading/refreshing it in auto mode.
+    pub fn load_geosite(&self) -> Result<Arc<GeoSiteDb>> {
+        if let Some(db) = self.cached_geosite() {
+            return Ok(db);
+        }
+        let db = match &self.geosite {
+            GeoSource::Disabled => bail!("GeoSite database not available; configure acl.geosite"),
+            GeoSource::Explicit(path) => Arc::new(GeoSiteDb::load(path)?),
+            GeoSource::Auto { path, url } => {
+                if self.is_offline() {
+                    match GeoSiteDb::load(path) {
+                        Ok(db) => Arc::new(db),
+                        Err(err) => bail!(
+                            "GeoSite database not available (auto-download deferred): {err:#}"
+                        ),
+                    }
+                } else {
+                    ensure_auto_geosite(path, url, self.update_interval)
+                        .context("GeoSite database not available")?
+                }
+            }
+        };
+        *self.geosite_cache.lock().unwrap() = Some(db.clone());
+        Ok(db)
+    }
+
+    /// Reload the GeoIP database from disk, downloading it in auto mode when
+    /// stale or missing. On error the previous cache entry is kept.
+    pub fn refresh_geoip(&self) -> Result<Arc<GeoIpDb>> {
+        let db = match &self.geoip {
+            GeoSource::Disabled => bail!("GeoIP database not available; configure acl.geoip"),
+            GeoSource::Explicit(path) => Arc::new(GeoIpDb::load(path)?),
+            GeoSource::Auto { path, url } => {
+                if self.is_offline() {
+                    Arc::new(GeoIpDb::load(path)?)
+                } else {
+                    ensure_auto_geoip(path, url, self.update_interval)
+                        .context("GeoIP database not available")?
+                }
+            }
+        };
+        *self.geoip_cache.lock().unwrap() = Some(db.clone());
+        Ok(db)
+    }
+
+    /// Reload the GeoSite database; see [`Self::refresh_geoip`].
+    pub fn refresh_geosite(&self) -> Result<Arc<GeoSiteDb>> {
+        let db = match &self.geosite {
+            GeoSource::Disabled => bail!("GeoSite database not available; configure acl.geosite"),
+            GeoSource::Explicit(path) => Arc::new(GeoSiteDb::load(path)?),
+            GeoSource::Auto { path, url } => {
+                if self.is_offline() {
+                    Arc::new(GeoSiteDb::load(path)?)
+                } else {
+                    ensure_auto_geosite(path, url, self.update_interval)
+                        .context("GeoSite database not available")?
+                }
+            }
+        };
+        *self.geosite_cache.lock().unwrap() = Some(db.clone());
+        Ok(db)
+    }
+}
+
+fn should_download(path: &Path, interval: Duration) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return true;
+    };
+    if meta.len() == 0 {
+        return true;
+    }
+    match meta.modified() {
+        Ok(modified) => SystemTime::now()
+            .duration_since(modified)
+            .map(|age| age > interval)
+            .unwrap_or(false),
+        Err(_) => true,
+    }
+}
+
+fn ensure_auto_geoip(path: &Path, url: &str, interval: Duration) -> Result<Arc<GeoIpDb>> {
+    if !should_download(path, interval) {
+        match GeoIpDb::load(path) {
+            Ok(db) => return Ok(Arc::new(db)),
+            Err(_) => {
+                // Existing file is broken; fall through to download it again.
+            }
+        }
+    }
+    let download = download_and_check(path, url, "GeoIP", |tmp| GeoIpDb::load(tmp).map(|_| ()));
+    if let Err(err) = download {
+        if path.exists() {
+            // Fall back to the previous database file.
+            return Ok(Arc::new(GeoIpDb::load(path)?));
+        }
+        return Err(err);
+    }
+    Ok(Arc::new(GeoIpDb::load(path)?))
+}
+
+fn ensure_auto_geosite(path: &Path, url: &str, interval: Duration) -> Result<Arc<GeoSiteDb>> {
+    if !should_download(path, interval) {
+        match GeoSiteDb::load(path) {
+            Ok(db) => return Ok(Arc::new(db)),
+            Err(_) => {
+                // Existing file is broken; fall through to download it again.
+            }
+        }
+    }
+    let download = download_and_check(path, url, "GeoSite", |tmp| GeoSiteDb::load(tmp).map(|_| ()));
+    if let Err(err) = download {
+        if path.exists() {
+            return Ok(Arc::new(GeoSiteDb::load(path)?));
+        }
+        return Err(err);
+    }
+    Ok(Arc::new(GeoSiteDb::load(path)?))
+}
+
+fn download_and_check(
+    path: &Path,
+    url: &str,
+    label: &str,
+    check: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    crate::log_info!(
+        "downloading {label} database from {url} to {}",
+        path.display()
+    );
+    let bytes = block_on(download_bytes(url))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let dir = parent.unwrap_or_else(|| Path::new("."));
+    let tmp = dir.join(format!(
+        ".hysteria-geoloader.dlpart.{}.{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    let result = (|| -> Result<()> {
+        std::fs::write(&tmp, &bytes)
+            .with_context(|| format!("writing temporary database {}", tmp.display()))?;
+        check(&tmp).context("integrity check failed")?;
+        std::fs::rename(&tmp, path)
+            .with_context(|| format!("renaming {} to {}", tmp.display(), path.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+async fn download_bytes(url: &str) -> Result<Vec<u8>> {
+    install_crypto_provider();
+    let client = reqwest::Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()
+        .context("building HTTP client")?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("downloading {url}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("downloading {url}: HTTP status {status}");
+    }
+    if let Some(len) = response.content_length()
+        && len > MAX_GEO_DOWNLOAD_BYTES
+    {
+        bail!("downloading {url}: database too large ({len} bytes)");
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .with_context(|| format!("reading response from {url}"))?;
+    if bytes.len() as u64 > MAX_GEO_DOWNLOAD_BYTES {
+        bail!(
+            "downloading {url}: database too large ({} bytes)",
+            bytes.len()
+        );
+    }
+    Ok(bytes.to_vec())
+}
+
+static CRYPTO_PROVIDER: Once = Once::new();
+
+fn install_crypto_provider() {
+    CRYPTO_PROVIDER.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
+
+/// Run a future to completion, even when called from inside a Tokio runtime
+/// (the download runs on its own thread with its own runtime).
+fn block_on<F>(future: F) -> F::Output
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("build geo download runtime");
+                    rt.block_on(future)
+                })
+                .join()
+                .expect("geo download thread panicked")
+        })
+    } else {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build geo download runtime");
+        rt.block_on(future)
     }
 }
 
@@ -1312,5 +1817,229 @@ mod tests {
         assert!(!cn.matches("www.google.com"));
         let geolocation = sitedb.matcher("geolocation-!cn").unwrap();
         assert!(geolocation.matches("www.google.com"));
+    }
+
+    // -----------------------------------------------------------------------
+    // GeoLoader auto-download tests
+    // -----------------------------------------------------------------------
+
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
+
+    struct MockHttp {
+        url: String,
+        hits: Arc<AtomicUsize>,
+        body: Arc<Mutex<(u16, Vec<u8>)>>,
+    }
+
+    impl MockHttp {
+        fn start(body: Vec<u8>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let hits = Arc::new(AtomicUsize::new(0));
+            let body = Arc::new(Mutex::new((200u16, body)));
+            let hits2 = hits.clone();
+            let body2 = body.clone();
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let hits = hits2.clone();
+                    let body = body2.clone();
+                    thread::spawn(move || {
+                        let mut buf = [0u8; 4096];
+                        let mut req = Vec::new();
+                        loop {
+                            let Ok(n) = stream.read(&mut buf) else { return };
+                            if n == 0 {
+                                return;
+                            }
+                            req.extend_from_slice(&buf[..n]);
+                            if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let (status, payload) = body.lock().unwrap().clone();
+                        let head = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&payload);
+                        let _ = stream.flush();
+                    });
+                }
+            });
+            Self {
+                url: format!("http://{addr}/geoip.dat"),
+                hits,
+                body,
+            }
+        }
+
+        fn set(&self, status: u16, body: Vec<u8>) {
+            *self.body.lock().unwrap() = (status, body);
+        }
+
+        fn hits(&self) -> usize {
+            self.hits.load(Ordering::SeqCst)
+        }
+    }
+
+    fn auto_loader(dir: &Path, url: &str, interval: Duration) -> GeoLoader {
+        GeoLoader::auto()
+            .with_auto_paths(dir.join("geoip.dat"), dir.join("geosite.dat"))
+            .with_urls(url, url)
+            .with_update_interval(interval)
+    }
+
+    #[test]
+    fn geoloader_downloads_auto_geoip_and_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = MockHttp::start(fixture_geoip());
+        let loader = auto_loader(dir.path(), &server.url, DEFAULT_GEO_UPDATE_INTERVAL);
+        let db = loader.load_geoip().unwrap();
+        assert!(db.entry("cn").is_some());
+        assert_eq!(server.hits(), 1);
+        assert!(dir.path().join("geoip.dat").exists());
+        // Cached on the second load: no extra request.
+        let db2 = loader.load_geoip().unwrap();
+        assert!(Arc::ptr_eq(&db, &db2));
+        assert_eq!(server.hits(), 1);
+        // No temporary download files are left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("dlpart"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn geoloader_downloads_geosite_and_refreshes() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = MockHttp::start(fixture_geosite());
+        let loader = auto_loader(dir.path(), &server.url, Duration::ZERO);
+        let db = loader.load_geosite().unwrap();
+        assert!(db.entry("local").is_some());
+        assert_eq!(server.hits(), 1);
+        // A newer database is picked up on refresh.
+        let newer = geosite_list(&[geosite_entry("NEW", &[domain(3, "new.example", &[])])]);
+        server.set(200, newer);
+        let db2 = loader.refresh_geosite().unwrap();
+        assert!(db2.entry("new").is_some());
+        assert_eq!(server.hits(), 2);
+        assert!(loader.cached_geosite().unwrap().entry("new").is_some());
+    }
+
+    #[test]
+    fn geoloader_integrity_failure_falls_back_to_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("geoip.dat");
+        std::fs::write(&path, fixture_geoip()).unwrap();
+        let server = MockHttp::start(b"not a protobuf".to_vec());
+        let loader = auto_loader(dir.path(), &server.url, Duration::ZERO);
+        // Existing file is stale (interval zero) so a download is attempted,
+        // but the corrupt download is rejected and the old file is used.
+        let db = loader.load_geoip().unwrap();
+        assert!(db.entry("cn").is_some());
+        assert_eq!(server.hits(), 1);
+        // Existing file was not replaced by the corrupt payload.
+        assert_eq!(std::fs::read(&path).unwrap(), fixture_geoip());
+    }
+
+    #[test]
+    fn geoloader_failed_download_without_file_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = MockHttp::start(b"nope".to_vec());
+        server.set(404, b"missing".to_vec());
+        let loader = auto_loader(dir.path(), &server.url, DEFAULT_GEO_UPDATE_INTERVAL);
+        let err = format!("{:#}", loader.load_geoip().unwrap_err());
+        assert!(err.contains("GeoIP database not available"), "{err}");
+        assert!(err.contains("404"), "{err}");
+        assert!(!dir.path().join("geoip.dat").exists());
+    }
+
+    #[test]
+    fn geoloader_offline_mode_defers_missing_and_loads_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let loader = GeoLoader::auto()
+            .with_auto_paths(dir.path().join("geoip.dat"), dir.path().join("geosite.dat"))
+            .with_urls(
+                "http://127.0.0.1:1/geoip.dat",
+                "http://127.0.0.1:1/geosite.dat",
+            )
+            .with_offline(true);
+        let err = format!("{:#}", loader.load_geoip().unwrap_err());
+        assert!(err.contains("auto-download deferred"), "{err}");
+        assert!(err.contains("GeoIP database not available"), "{err}");
+        // Once the file exists, offline validation loads it without network.
+        std::fs::write(dir.path().join("geoip.dat"), fixture_geoip()).unwrap();
+        let loader = GeoLoader::auto()
+            .with_auto_paths(dir.path().join("geoip.dat"), dir.path().join("geosite.dat"))
+            .with_urls(
+                "http://127.0.0.1:1/geoip.dat",
+                "http://127.0.0.1:1/geosite.dat",
+            )
+            .with_offline(true);
+        assert!(loader.load_geoip().unwrap().entry("cn").is_some());
+    }
+
+    #[test]
+    fn geoloader_legacy_explicit_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.dat");
+        let loader = GeoLoader::legacy(Some(missing.clone()), None);
+        let err = format!("{:#}", loader.load_geoip().unwrap_err());
+        assert!(err.contains("reading GeoIP database"), "{err}");
+        assert!(err.contains("missing.dat"), "{err}");
+        let err = format!("{:#}", loader.load_geosite().unwrap_err());
+        assert!(err.contains("GeoSite database not available"), "{err}");
+        // Explicit files are loaded as-is.
+        let path = dir.path().join("geoip.dat");
+        std::fs::write(&path, fixture_geoip()).unwrap();
+        let loader = GeoLoader::legacy(Some(path), None);
+        assert!(loader.load_geoip().unwrap().entry("cn").is_some());
+        assert!(!loader.auto_geoip());
+    }
+
+    #[test]
+    fn geoloader_from_acl_parses_interval_and_env_urls() {
+        let acl = crate::config::Acl {
+            geo_update_interval: Some("3h".into()),
+            ..Default::default()
+        };
+        let loader = GeoLoader::from_acl(&acl).unwrap();
+        assert_eq!(loader.update_interval(), Duration::from_secs(3 * 3600));
+        assert!(loader.auto_geoip() && loader.auto_geosite());
+        let acl = crate::config::Acl {
+            geo_update_interval: Some("0s".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            GeoLoader::from_acl(&acl).unwrap().update_interval(),
+            DEFAULT_GEO_UPDATE_INTERVAL
+        );
+        let acl = crate::config::Acl {
+            geo_update_interval: Some("nonsense".into()),
+            ..Default::default()
+        };
+        let err = format!("{:#}", GeoLoader::from_acl(&acl).unwrap_err());
+        assert!(err.contains("acl.geoUpdateInterval"), "{err}");
+        let acl = crate::config::Acl {
+            geoip: Some(PathBuf::from("custom-ip.dat")),
+            geosite: Some(PathBuf::from("custom-site.dat")),
+            ..Default::default()
+        };
+        let loader = GeoLoader::from_acl(&acl).unwrap();
+        assert!(!loader.auto_geoip() && !loader.auto_geosite());
+        assert_eq!(loader.geoip_path(), Some(Path::new("custom-ip.dat")));
     }
 }

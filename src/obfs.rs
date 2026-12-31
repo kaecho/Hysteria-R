@@ -42,33 +42,62 @@ fn raw_socket(bind: SocketAddr) -> io::Result<Arc<dyn AsyncUdpSocket>> {
     runtime.wrap_udp_socket(raw)
 }
 
-/// Server-side endpoint (no port hopping).
-pub fn endpoint(
+/// Server-side endpoint with an explicit QUIC [`quinn::EndpointConfig`].
+pub fn endpoint_with_config(
     bind: SocketAddr,
     server: Option<quinn::ServerConfig>,
     options: &Option<Obfs>,
+    endpoint_config: quinn::EndpointConfig,
 ) -> io::Result<Endpoint> {
     let socket = wrap_obfs(raw_socket(bind)?, options)?;
-    Endpoint::new_with_abstract_socket(Default::default(), server, socket, Arc::new(TokioRuntime))
+    Endpoint::new_with_abstract_socket(endpoint_config, server, socket, Arc::new(TokioRuntime))
 }
 
 /// Client-side endpoint, optionally hopping over a server port range.
+#[allow(dead_code)]
 pub fn client_endpoint(
     bind: SocketAddr,
     server: SocketAddr,
     options: &Option<Obfs>,
     hop: Option<HopConfig>,
 ) -> io::Result<Endpoint> {
-    let base: Arc<dyn AsyncUdpSocket> = if let Some(hop) = hop {
-        HopSocket::new(bind, server, hop)?
-    } else {
-        raw_socket(bind)?
-    };
-    let socket = wrap_obfs(base, options)?;
-    Endpoint::new_with_abstract_socket(Default::default(), None, socket, Arc::new(TokioRuntime))
+    client_endpoint_with_config_and_sockopts(
+        bind,
+        server,
+        options,
+        hop,
+        Default::default(),
+        &crate::config::Sockopts::default(),
+    )
 }
 
-fn wrap_obfs(
+/// Client-side endpoint with an explicit QUIC endpoint configuration and
+/// socket options. The same options are applied to every socket created by
+/// port hopping.
+pub fn client_endpoint_with_config_and_sockopts(
+    bind: SocketAddr,
+    server: SocketAddr,
+    options: &Option<Obfs>,
+    hop: Option<HopConfig>,
+    endpoint_config: quinn::EndpointConfig,
+    sockopts: &crate::config::Sockopts,
+) -> io::Result<Endpoint> {
+    let base: Arc<dyn AsyncUdpSocket> = if let Some(hop) = hop {
+        let opts = sockopts.clone();
+        let factory = move |addr: SocketAddr| -> io::Result<Arc<tokio::net::UdpSocket>> {
+            let raw = crate::sockopts::bind_udp(addr, &opts)?;
+            Ok(Arc::new(tokio::net::UdpSocket::from_std(raw)?))
+        };
+        HopSocket::new_with_factory(bind, server, hop, factory)?
+    } else {
+        let raw = crate::sockopts::bind_udp(bind, sockopts)?;
+        TokioRuntime.wrap_udp_socket(raw)?
+    };
+    let socket = wrap_obfs(base, options)?;
+    Endpoint::new_with_abstract_socket(endpoint_config, None, socket, Arc::new(TokioRuntime))
+}
+
+pub(crate) fn wrap_obfs(
     socket: Arc<dyn AsyncUdpSocket>,
     options: &Option<Obfs>,
 ) -> io::Result<Arc<dyn AsyncUdpSocket>> {

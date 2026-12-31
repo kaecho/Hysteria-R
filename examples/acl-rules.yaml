@@ -1,0 +1,35 @@
+# 表达式 ACL 示例（acl.rules）。详见 docs/acl.md。
+# 先执行：./target/release/hysteria-r cert --host localhost
+# 校验：./target/release/hysteria-r check --server -c examples/acl-rules.yaml
+# 模拟请求：./target/release/hysteria-r acl test -c examples/acl-rules.yaml 8.8.8.8:443 --ipv4 8.8.8.8 --auth alice
+listen: 127.0.0.1:8443
+tls:
+  cert: server.crt
+  key: server.key
+  sniGuard: disable        # 自签回环示例；生产按证书 SAN 使用默认 dns-san 或 strict
+auth:
+  type: userpass
+  userpass:
+    alice: replace-me
+    bob: replace-me-too
+# 规则按顺序首条命中；表达式可组合 geoip/geosite/cidr/domain/suffix/legacy、proto、dst.*、auth.id、client.*
+# 这里 geosite 未显式配置数据文件，服务端启动时会自动下载 geosite.dat；check 离线校验不会下载。
+acl:
+  rules:
+    - outbound: reject
+      match: 'geoip("private")'
+    - outbound: reject
+      match: 'geosite("category-ads-all")'
+    - outbound: direct
+      match: 'auth.id == "alice" && dst.port == 443 && suffix("example.com")'
+    - outbound: direct
+      match: 'let p = dst.port; proto == "tcp" && p in 80..443 && domain("*.example.org")'
+      hijack: 127.0.0.1
+    - outbound: direct
+      match: 'cidr("127.0.0.0/8") && (proto == "tcp" || proto == "udp")'
+    - legacy: |
+        reject(all, tcp/25)
+    - outbound: direct
+      match: 'client.ip == "127.0.0.1"'
+    - outbound: reject
+      match: 'true'

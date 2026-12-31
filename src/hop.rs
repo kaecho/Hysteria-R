@@ -24,6 +24,7 @@ use quinn::{
 use tokio::{net::UdpSocket, sync::watch, time::sleep};
 
 type WaitFuture = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;
+type SocketFactory = Arc<dyn Fn(SocketAddr) -> io::Result<Arc<UdpSocket>> + Send + Sync>;
 
 const DEFAULT_MIN_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_INTERVAL: Duration = Duration::from_secs(30);
@@ -81,6 +82,7 @@ pub struct HopSocket {
     config: HopConfig,
     generation_tx: watch::Sender<u64>,
     recv_waker: Mutex<Option<Waker>>,
+    factory: SocketFactory,
 }
 
 impl fmt::Debug for HopSocket {
@@ -95,18 +97,41 @@ impl fmt::Debug for HopSocket {
 impl HopSocket {
     /// Create a hopping socket. The first configured port is used for the initial
     /// packets; subsequent hops pick a random port from the union.
+    ///
+    /// The client endpoint uses [`HopSocket::new_with_factory`] so `sockopts`
+    /// apply to every hop; this convenience constructor is kept for callers
+    /// that do not need custom socket options.
+    #[allow(dead_code)]
     pub fn new(
         bind: SocketAddr,
         logical_remote: SocketAddr,
         config: HopConfig,
     ) -> io::Result<Arc<Self>> {
+        Self::new_with_factory(bind, logical_remote, config, bind_udp)
+    }
+
+    /// Like [`HopSocket::new`], but every socket (the initial one and each hop)
+    /// is created by `factory`.
+    ///
+    /// This lets callers apply socket options (for example `sockopts`) to
+    /// hopping sockets exactly as they do to the non-hopping endpoint. The
+    /// factory must return a non-blocking Tokio UDP socket bound to `bind`.
+    pub fn new_with_factory<F>(
+        bind: SocketAddr,
+        logical_remote: SocketAddr,
+        config: HopConfig,
+        factory: F,
+    ) -> io::Result<Arc<Self>>
+    where
+        F: Fn(SocketAddr) -> io::Result<Arc<UdpSocket>> + Send + Sync + 'static,
+    {
         if config.ports.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "no port hopping ports",
             ));
         }
-        let initial = bind_udp(bind)?;
+        let initial = factory(bind)?;
         let target_port = config.ports[0];
         let (generation_tx, _) = watch::channel(0u64);
         let socket = Arc::new(Self {
@@ -122,6 +147,7 @@ impl HopSocket {
             config,
             generation_tx,
             recv_waker: Mutex::new(None),
+            factory: Arc::new(factory),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(&socket);
@@ -152,16 +178,9 @@ impl HopSocket {
 
     async fn hop(&self) -> bool {
         let bind = self.bind;
-        let Ok(std_socket) = std::net::UdpSocket::bind(bind) else {
+        let Ok(new_socket) = (self.factory)(bind) else {
             return true;
         };
-        if std_socket.set_nonblocking(true).is_err() {
-            return true;
-        }
-        let Ok(new_socket) = UdpSocket::from_std(std_socket) else {
-            return true;
-        };
-        let new_socket = Arc::new(new_socket);
         let mut inner = self.inner.lock().unwrap();
         if inner.closed {
             return false;
@@ -201,6 +220,7 @@ impl HopSocket {
     }
 }
 
+#[allow(dead_code)]
 fn bind_udp(bind: SocketAddr) -> io::Result<Arc<UdpSocket>> {
     let socket = std::net::UdpSocket::bind(bind)?;
     socket.set_nonblocking(true)?;
@@ -393,6 +413,34 @@ mod tests {
             assert!(interval >= Duration::from_secs(5));
             assert!(interval <= Duration::from_secs(9));
         }
+    }
+
+    #[tokio::test]
+    async fn custom_factory_is_used_for_initial_socket_and_hops() -> io::Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_factory = calls.clone();
+        let front_a = UdpSocket::bind("127.0.0.1:0").await?;
+        let front_b = UdpSocket::bind("127.0.0.1:0").await?;
+        let port_a = front_a.local_addr()?.port();
+        let port_b = front_b.local_addr()?.port();
+        let state = HopSocket::new_with_factory(
+            "127.0.0.1:0".parse().unwrap(),
+            SocketAddr::new("127.0.0.1".parse().unwrap(), port_a),
+            HopConfig::new(
+                vec![port_a, port_b],
+                Some(Duration::from_secs(5)),
+                Some(Duration::from_secs(5)),
+            ),
+            move |bind| {
+                calls_for_factory.fetch_add(1, Ordering::SeqCst);
+                bind_udp(bind)
+            },
+        )?;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(state.hop().await);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        Ok(())
     }
 
     #[tokio::test]

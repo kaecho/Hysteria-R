@@ -86,8 +86,194 @@ jobs:
       - name: Run tests
         run: cargo test --release --locked
 
+      - name: Build release binary
+        run: cargo build --release --locked --bin hysteria-r
+
+      - name: Runtime smoke test
+        run: python3 scripts/runtime_smoke.py --binary target/release/hysteria-r
+
+  # macOS and Windows runtime matrix: runs the full release test suite and a
+  # self-contained client/server smoke (cert, ping, speedtest, TCP/UDP
+  # forwarding). Tests that require Linux user/network namespaces are compiled
+  # out on these platforms via #![cfg(target_os = "linux")] in their test files;
+  # interop tests skip themselves when HYSTERIA_OFFICIAL is unset.
+  runtime-macos:
+    name: Runtime (macOS ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Same pinned runner labels as release.yml.
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.101.0
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: runtime-macos-${{ matrix.arch }}
+
+      - name: Run tests
+        run: cargo test --release --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --bin hysteria-r
+
+      - name: Runtime smoke test
+        run: python3 scripts/runtime_smoke.py --binary target/release/hysteria-r
+
+  runtime-windows:
+    name: Runtime (Windows x86_64)
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      # aws-lc-sys needs NASM for Windows x86_64 assembly sources and the
+      # Windows runner image does not ship NASM; use its bundled prebuilt
+      # objects (same setting as release.yml).
+      AWS_LC_SYS_PREBUILT_NASM: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.101.0
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: runtime-windows
+
+      - name: Run tests
+        shell: bash
+        run: cargo test --release --locked
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked --bin hysteria-r
+
+      - name: Runtime smoke test
+        shell: bash
+        run: python scripts/runtime_smoke.py --binary target/release/hysteria-r.exe
+
+  # Static musl builds for Linux distributions with glibc older than the
+  # Ubuntu 24.04 release baseline. Builds natively on the same runners and with
+  # the same rustc target as release.yml, verifies that the ELF has no
+  # interpreter (static), packages/verifies the archive and runs the runtime
+  # smoke test.
+  musl:
+    name: Static musl (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-linux-musl
+            target_key: linux-x86_64-musl
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            rust_target: aarch64-unknown-linux-musl
+            target_key: linux-aarch64-musl
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain and musl target
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install musl toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          target="${{ matrix.rust_target }}"
+          lower="${target//-/_}"
+          upper="${target^^}"
+          upper="${upper//-/_}"
+          {
+            echo "CC_${lower}=musl-gcc"
+            echo "CARGO_TARGET_${upper}_LINKER=musl-gcc"
+          } >> "$GITHUB_ENV"
+          musl-gcc --version
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: musl-${{ matrix.arch }}
+
+      - name: Build static binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin hysteria-r --target "${{ matrix.rust_target }}"
+          binary="target/${{ matrix.rust_target }}/release/hysteria-r"
+          description="$(file -b "$binary")"
+          echo "$binary: $description"
+          case "$description" in
+            *"statically linked"*|*"static-pie linked"*) ;;
+            *)
+              echo "error: $binary is not statically linked: $description" >&2
+              exit 1
+              ;;
+          esac
+          command -v readelf >/dev/null || { echo "error: readelf not found" >&2; exit 1; }
+          if readelf -l "$binary" | grep 'INTERP' >/dev/null; then
+            echo "error: $binary is dynamically linked; musl artifacts must be static" >&2
+            exit 1
+          fi
+
+      - name: Package and verify static archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          rm -rf dist-musl
+          python3 scripts/package_release.py \
+            --version "$version" \
+            --target "${{ matrix.target_key }}" \
+            --binary "target/${{ matrix.rust_target }}/release/hysteria-r" \
+            --out-dir dist-musl
+          python3 scripts/release_checksums.py generate --dir dist-musl
+          python3 scripts/verify_release.py \
+            --dir dist-musl \
+            --version "$version" \
+            --target "${{ matrix.target_key }}" \
+            --run-native
+
+      - name: Runtime smoke test
+        shell: bash
+        run: python3 scripts/runtime_smoke.py --binary "target/${{ matrix.rust_target }}/release/hysteria-r"
+
   # Exercises the release tooling (metadata validation, packaging, checksums
-  # and archive verification) with a stub binary, so release-only scripts are
+  # and archive verification) with stub binaries, so release-only scripts are
   # still tested on every pull request.
   tooling:
     name: Release tooling
@@ -106,7 +292,12 @@ jobs:
           python3 -m py_compile \
             scripts/package_release.py \
             scripts/release_checksums.py \
-            scripts/verify_release.py
+            scripts/verify_release.py \
+            scripts/runtime_smoke.py \
+            scripts/test_release_tooling.py
+
+      - name: Run release tooling self-tests
+        run: python3 scripts/test_release_tooling.py
 
       - name: Smoke test release metadata
         run: |
@@ -115,6 +306,19 @@ jobs:
           git tag -f "v$version"
           EVENT_NAME=workflow_dispatch REF_NAME=main bash scripts/release_meta.sh
 
+      - name: Smoke test pre-release metadata
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          printf '[package]\nname = "hysteria-r"\nversion = "0.0.0-rc.1"\n' > "$tmp/Cargo.toml"
+          printf '[[package]]\nname = "hysteria-r"\nversion = "0.0.0-rc.1"\n' > "$tmp/Cargo.lock"
+          out="$(mktemp)"
+          GITHUB_OUTPUT="$out" EVENT_NAME=workflow_dispatch DISPATCH_TAG=v0.0.0-rc.1 \
+            CARGO_TOML="$tmp/Cargo.toml" bash scripts/release_meta.sh
+          grep -qx 'prerelease=true' "$out"
+          grep -qx 'make_latest=false' "$out"
+          echo "pre-release metadata ok"
+
       - name: Smoke test packaging and verification
         run: |
           set -euo pipefail
@@ -122,7 +326,10 @@ jobs:
           tmp="$(mktemp -d)"
           printf '#!/bin/sh\necho "hysteria-r %s"\n' "$version" > "$tmp/hysteria-r"
           chmod +x "$tmp/hysteria-r"
-          for target in linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64; do
+          for target in \
+            linux-x86_64 linux-x86_64-musl \
+            linux-aarch64 linux-aarch64-musl \
+            macos-x86_64 macos-aarch64 windows-x86_64; do
             python3 scripts/package_release.py \
               --version "$version" \
               --target "$target" \
@@ -130,11 +337,19 @@ jobs:
               --out-dir "$tmp/dist"
           done
           python3 scripts/release_checksums.py generate --dir "$tmp/dist"
-          python3 scripts/verify_release.py --dir "$tmp/dist" --version "$version" --run-native
+          # Stub binaries are shell scripts, so skip the ELF/Mach-O/PE format
+          # checks here; scripts/test_release_tooling.py covers those with
+          # header-correct stubs.
+          python3 scripts/verify_release.py \
+            --dir "$tmp/dist" \
+            --version "$version" \
+            --run-native \
+            --skip-binary-format
 
   # Builds the Dockerfile on every change so image regressions are caught
-  # before a release. The image is loaded locally and smoke-tested only; it is
-  # not pushed to a registry.
+  # before a release. The source image and the release image layout
+  # (Dockerfile.release, fed by a named build context) are loaded locally and
+  # smoke-tested only; nothing is pushed to a registry.
   docker:
     name: Docker image
     runs-on: ubuntu-latest
@@ -151,6 +366,13 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Set up QEMU
+        # Needed to build and smoke-test the linux/arm64 release image layout
+        # on this amd64 runner (release.yml builds both platforms for GHCR).
+        uses: docker/setup-qemu-action@v4.4.0
+        with:
+          platforms: arm64
 
       - name: Build image
         uses: docker/build-push-action@v7.4.0
@@ -170,4 +392,57 @@ jobs:
           echo "$output"
           [[ "$output" == hysteria-r\ * ]]
           docker run --rm --entrypoint sh hysteria-r:ci -c \
+            'test -f /etc/ssl/certs/ca-certificates.crt && command -v hysteria-r >/dev/null'
+
+      # Validate Dockerfile.release and its named build context without real
+      # release binaries: stage executable stubs for linux/amd64 and
+      # linux/arm64 and check that the image entrypoint runs them on both
+      # architectures.
+      - name: Stage stub binaries for release image
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          for arch in amd64 arm64; do
+            mkdir -p "target/docker-bin/$arch"
+            printf '#!/bin/sh\necho "hysteria-r %s"\n' "$version" > "target/docker-bin/$arch/hysteria-r"
+            chmod +x "target/docker-bin/$arch/hysteria-r"
+          done
+
+      - name: Build release image (linux/amd64 stub)
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: Dockerfile.release
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: hysteria-r:release-ci
+          build-contexts: binaries=target/docker-bin
+
+      - name: Build release image (linux/arm64 stub)
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: Dockerfile.release
+          platforms: linux/arm64
+          push: false
+          load: true
+          tags: hysteria-r:release-arm64-ci
+          build-contexts: binaries=target/docker-bin
+
+      - name: Smoke test release images
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          output="$(docker run --rm hysteria-r:release-ci version)"
+          echo "hysteria-r:release-ci: $output"
+          [[ "$output" == "hysteria-r $version" ]]
+          docker run --rm --entrypoint sh hysteria-r:release-ci -c \
+            'test -f /etc/ssl/certs/ca-certificates.crt && command -v hysteria-r >/dev/null'
+          output="$(docker run --rm --platform linux/arm64 hysteria-r:release-arm64-ci version)"
+          echo "hysteria-r:release-arm64-ci: $output"
+          [[ "$output" == "hysteria-r $version" ]]
+          docker run --rm --platform linux/arm64 --entrypoint sh hysteria-r:release-arm64-ci -c \
             'test -f /etc/ssl/certs/ca-certificates.crt && command -v hysteria-r >/dev/null'

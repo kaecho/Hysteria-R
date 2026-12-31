@@ -6,8 +6,13 @@ use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 use crate::{
     acme::AcmeRuntime,
     auth::{self, Authenticator, Site},
+    certloader::{self, LocalCertLoader, SniGuard},
     config::{ServerConfig, listen_addr, seconds},
-    policy::Policy,
+    firewall::{self, Cleanup, ListenSpec},
+    masq,
+    mimic::{self, Instance as MimicInstance},
+    outbound::Engine,
+    realm,
     stats::{Stats, Traffic},
     tcp, transport, udp,
 };
@@ -18,12 +23,25 @@ pub struct Server {
     api: Option<(TcpListener, String, Stats)>,
     /// Kept alive for as long as the server runs; dropping it stops ACME tasks.
     acme: Option<AcmeRuntime>,
+    /// Realm registration/heartbeat/events runtime; `None` for regular servers.
+    realm: Option<Arc<realm::RealmServerRuntime>>,
+    /// Auto UDP port-range redirect rules; dropped with the server.
+    firewall: Option<Cleanup>,
+    /// Optional Mimic child process; dropped with the server.
+    mimic: Option<MimicInstance>,
+    /// Optional masquerade TCP listeners (`listenHTTP`/`listenHTTPS`).
+    masq_http: Option<TcpListener>,
+    masq_https: Option<TcpListener>,
+    masq_acceptor: Option<tokio_rustls::TlsAcceptor>,
+    masq_https_port: u16,
+    masq_quic_port: u16,
+    masq_force_https: bool,
 }
 
 struct State {
     auth: Authenticator,
     site: Arc<Site>,
-    policy: Arc<Policy>,
+    engine: Arc<Engine>,
     stats: Option<Stats>,
     speed: bool,
     udp: bool,
@@ -34,7 +52,9 @@ struct State {
 
 #[derive(Clone)]
 pub(crate) struct Peer {
-    pub policy: Arc<Policy>,
+    pub engine: Arc<Engine>,
+    pub auth_id: Arc<str>,
+    pub client_addr: SocketAddr,
     pub traffic: Arc<Traffic>,
     pub speed: bool,
     pub pacer: crate::bandwidth::Pacer,
@@ -46,7 +66,7 @@ impl State {
             obfs.validate()?;
         }
         let auth = Authenticator::new(&cfg.auth)?;
-        let policy = Arc::new(Policy::new(cfg.target, &cfg.acl)?);
+        let engine = Arc::new(Engine::from_config(cfg)?);
         let site = Site::new(cfg.masquerade.as_ref())?;
         if let Some(api) = &cfg.traffic_stats {
             listen_addr(&api.listen)?;
@@ -60,7 +80,7 @@ impl State {
         Ok(Self {
             auth,
             site: Arc::new(site),
-            policy,
+            engine,
             stats,
             speed: cfg.speed_test,
             udp: !cfg.disable_udp,
@@ -104,7 +124,9 @@ impl State {
             }
         };
         let peer = Peer {
-            policy: self.policy.clone(),
+            engine: self.engine.clone(),
+            auth_id: id.clone().into(),
+            client_addr: conn.remote_address(),
             traffic: Arc::new(Traffic::new(self.stats.clone(), id, &conn)),
             speed: self.speed,
             pacer,
@@ -118,8 +140,20 @@ impl State {
     }
 }
 
-fn address(cfg: &ServerConfig) -> Result<SocketAddr> {
-    listen_addr(if cfg.listen.is_empty() {
+fn endpoint_config(cfg: &ServerConfig) -> quinn::EndpointConfig {
+    let mut endpoint = quinn::EndpointConfig::default();
+    if cfg.quic.disable_stateless_reset {
+        endpoint.disable_stateless_reset();
+    }
+    // Upstream Hysteria assumes peers support 1200-byte datagrams even when
+    // they omit `max_datagram_frame_size` (the official client omits it when
+    // ChromeParrot is disabled). Match that behaviour so UDP stays available.
+    endpoint.assume_peer_max_datagram_frame_size(1200);
+    endpoint
+}
+
+fn listen(cfg: &ServerConfig) -> Result<ListenSpec> {
+    firewall::parse_listen(if cfg.listen.is_empty() {
         ":443"
     } else {
         &cfg.listen
@@ -157,8 +191,13 @@ impl rustls::server::ResolvesServerCert for NoCertificate {
 
 impl Server {
     pub fn validate(cfg: &ServerConfig) -> Result<()> {
+        cfg.validate_common()?;
         State::from_config(cfg)?;
         validate_tls(cfg)?;
+        let realm_addr = realm::parse_server_addr(&cfg.listen)?;
+        if let Some(addr) = &realm_addr {
+            realm::validate_server(&cfg.realm, addr)?;
+        }
         if let Some(acme) = &cfg.acme {
             // Pure configuration validation: no sockets, no ACME requests.
             crate::acme::validate(acme)?;
@@ -167,22 +206,105 @@ impl Server {
         } else {
             transport::server_config(cfg)?;
         }
-        address(cfg)?;
+        if realm_addr.is_none() {
+            listen(cfg)?;
+        }
+        if realm_addr.is_some() && cfg.mimic.enabled {
+            anyhow::bail!("mimic cannot be used with realms");
+        }
+        if let Some(ech) = transport::ech_config_list(cfg)? {
+            let _ = ech;
+        }
+        if cfg.acme.is_none() {
+            LocalCertLoader::new(&cfg.tls)?;
+        }
         Ok(())
     }
 
     pub async fn bind(cfg: ServerConfig) -> Result<Self> {
+        cfg.validate_common()?;
         let state = Arc::new(State::from_config(&cfg)?);
+        state.engine.warm_geo().await?;
         validate_tls(&cfg)?;
-        let addr = address(&cfg)?;
-        let (transport, acme) = match AcmeRuntime::prepare(&cfg).await? {
+        let realm_addr = realm::parse_server_addr(&cfg.listen)?;
+        if let Some(addr) = &realm_addr {
+            realm::validate_server(&cfg.realm, addr)?;
+        }
+        let guard = SniGuard::parse(&cfg.tls.sni_guard)?;
+        let (transport, acme, resolver) = match AcmeRuntime::prepare(&cfg).await? {
             Some(runtime) => {
-                let transport = transport::server_config_with_resolver(&cfg, runtime.resolver())?;
-                (transport, Some(runtime))
+                let resolver = certloader::guard_resolver(runtime.resolver(), guard);
+                let transport = transport::server_config_with_resolver(&cfg, resolver.clone())?;
+                (transport, Some(runtime), resolver)
             }
-            None => (transport::server_config(&cfg)?, None),
+            None => {
+                let loader = Arc::new(LocalCertLoader::new(&cfg.tls)?);
+                let resolver = certloader::guard_resolver(loader, guard);
+                let transport = transport::server_config_with_resolver(&cfg, resolver.clone())?;
+                (transport, None, resolver)
+            }
         };
-        let endpoint = crate::obfs::endpoint(addr, Some(transport), &cfg.obfs)?;
+        if let Some(list) = transport::ech_config_list(&cfg)? {
+            crate::log_info!(
+                "ECH enabled, set the following config list on clients (tls.ech): {}",
+                crate::ech::config_list_base64(&list)
+            );
+        }
+        let (endpoint, realm_runtime, firewall) = if let Some(addr) = realm_addr {
+            let prepared = realm::prepare_server(&cfg, &addr).await?;
+            let socket = match crate::obfs::wrap_obfs(prepared.conn.clone(), &cfg.obfs) {
+                Ok(socket) => socket,
+                Err(err) => {
+                    prepared.runtime.close().await;
+                    return Err(err.into());
+                }
+            };
+            let endpoint = match Endpoint::new_with_abstract_socket(
+                endpoint_config(&cfg),
+                Some(transport),
+                socket,
+                Arc::new(quinn::TokioRuntime),
+            ) {
+                Ok(endpoint) => endpoint,
+                Err(err) => {
+                    prepared.runtime.close().await;
+                    return Err(err.into());
+                }
+            };
+            (endpoint, Some(prepared.runtime), None)
+        } else {
+            let spec = listen(&cfg)?;
+            let endpoint = crate::obfs::endpoint_with_config(
+                spec.addr,
+                Some(transport),
+                &cfg.obfs,
+                endpoint_config(&cfg),
+            )?;
+            let firewall = firewall::setup_udp_redirect(spec.addr, &spec.ports)?;
+            (endpoint, None, firewall)
+        };
+        let quic_port = endpoint.local_addr()?.port();
+        let (masq_http, masq_https, masq_acceptor, masq_https_port, masq_force_https) =
+            if let Some(m) = &cfg.masquerade
+                && !m.listen_https.is_empty()
+            {
+                let http = if m.listen_http.is_empty() {
+                    None
+                } else {
+                    Some(TcpListener::bind(listen_addr(&m.listen_http)?).await?)
+                };
+                let https = TcpListener::bind(listen_addr(&m.listen_https)?).await?;
+                let https_port = https.local_addr()?.port();
+                let acceptor = masq::tls_acceptor(resolver.clone())?;
+                (http, Some(https), Some(acceptor), https_port, m.force_https)
+            } else {
+                (None, None, None, 443, false)
+            };
+        let mimic = if cfg.mimic.enabled {
+            mimic::start(&cfg.mimic, mimic::Role::Server, &[endpoint.local_addr()?]).await?
+        } else {
+            None
+        };
         let api = if let (Some(settings), Some(stats)) = (cfg.traffic_stats, &state.stats) {
             let addr = listen_addr(&settings.listen)?;
             Some((
@@ -198,6 +320,15 @@ impl Server {
             state,
             api,
             acme,
+            realm: realm_runtime,
+            firewall,
+            mimic,
+            masq_http,
+            masq_https,
+            masq_acceptor,
+            masq_https_port,
+            masq_quic_port: quic_port,
+            masq_force_https,
         })
     }
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -211,28 +342,69 @@ impl Server {
             api,
             // Held until `run` returns so ACME listeners and renewal stay alive.
             acme: _acme,
+            realm,
+            firewall: _firewall,
+            mimic,
+            masq_http,
+            masq_https,
+            masq_acceptor,
+            masq_https_port,
+            masq_quic_port,
+            masq_force_https,
         } = self;
-        let mut tasks = JoinSet::new();
-        let stats = async move {
-            match api {
-                Some((listener, secret, stats)) => stats.run(listener, &secret).await,
-                None => std::future::pending().await,
+        if let Some(runtime) = &realm {
+            runtime.start();
+        }
+        let result = async {
+            let mut tasks = JoinSet::new();
+            let mut masq_tasks = JoinSet::new();
+            if let Some(listener) = masq_http {
+                masq_tasks.spawn(masq::serve_http(
+                    listener,
+                    state.site.clone(),
+                    masq_quic_port,
+                    masq_https_port,
+                    masq_force_https,
+                ));
             }
-        };
-        tokio::pin!(stats);
-        loop {
-            tokio::select! {
-                result=&mut stats=>return result,
-                Some(done)=tasks.join_next()=>done?,
-                incoming=endpoint.accept()=>{
-                    let Some(incoming)=incoming else{return Ok(())};
-                    if tasks.len()>=64 {incoming.refuse();continue;}
-                    let state=state.clone();
-                    tasks.spawn(async move{
-                        if let Err(e)=state.session(incoming).await{eprintln!("session ended: {e}");}
-                    });
+            if let (Some(listener), Some(acceptor)) = (masq_https, masq_acceptor) {
+                masq_tasks.spawn(masq::serve_https(
+                    listener,
+                    state.site.clone(),
+                    acceptor,
+                    masq_quic_port,
+                ));
+            }
+            let stats = async move {
+                match api {
+                    Some((listener, secret, stats)) => stats.run(listener, &secret).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(stats);
+            loop {
+                tokio::select! {
+                    result=&mut stats=>return result,
+                    Some(done)=masq_tasks.join_next(), if !masq_tasks.is_empty()=>done??,
+                    Some(done)=tasks.join_next()=>done?,
+                    incoming=endpoint.accept()=>{
+                        let Some(incoming)=incoming else{return Ok(())};
+                        if tasks.len()>=64 {incoming.refuse();continue;}
+                        let state=state.clone();
+                        tasks.spawn(async move{
+                            if let Err(e)=state.session(incoming).await{crate::log_warn!("session ended: {e}");}
+                        });
+                    }
                 }
             }
         }
+        .await;
+        if let Some(mut mimic) = mimic {
+            mimic.close().await;
+        }
+        if let Some(runtime) = &realm {
+            runtime.close().await;
+        }
+        result
     }
 }

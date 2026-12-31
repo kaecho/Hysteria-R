@@ -3,7 +3,15 @@
 //! Defaults reproduce the published 20/100/250 ms x 0/1/5% matrix with 1 MB per
 //! direction at 8 Mbps. Tune the experiment with environment variables:
 //! `NET_RTTS=250`, `NET_LOSSES=5`, `NET_LEN=4000000`, `NET_REPEATS=3`,
-//! `NET_BW=1000000` (bytes/s per direction), `NET_VERBOSE=1` (phase timings).
+//! `NET_BW=1000000` (bytes/s per direction), `NET_BBR_PROFILE=conservative`
+//! (profile configured on both ends; fixed-rate behaviour is unchanged) and
+//! `NET_VERBOSE=1` (phase timings).
+//!
+//! `adaptive_bbr_profiles_over_lossy_links` runs the same relay in adaptive
+//! mode (no fixed bandwidth) for each BBR profile, exercising the custom
+//! profile-aware BBR controller; tune it with `NET_PROFILES`
+//! (`standard,conservative,aggressive`, or `reno`), `NET_RTTS`, `NET_LOSSES`,
+//! `NET_LEN`, `NET_REPEATS` and `NET_VERBOSE`.
 //!
 //! Besides throughput, each row reports the bytes/packets and drops observed in
 //! the relay during the transfer, plus the server-reported upload duration
@@ -13,7 +21,11 @@
 use anyhow::{Context, Result, ensure};
 use hysteria_r::{
     Client, Server,
-    config::{Auth, Bandwidth, ClientConfig, ClientTls, ServerConfig, ServerTls},
+    bbr::{Factory, Profile},
+    config::{
+        Auth, Bandwidth, ClientConfig, ClientTls, Congestion, CongestionConfig, ServerConfig,
+        ServerTls,
+    },
 };
 use std::{
     collections::VecDeque,
@@ -131,7 +143,9 @@ async fn relay(
                     stats.up_bytes.fetch_add(bytes, Ordering::Relaxed);
                 }
                 if rng.u8(0..100)>=loss{
-                    ensure!(queue.len()<4096,"emulator queue full");
+                    // Adaptive runs can exceed 4096 in-flight packets at high
+                    // RTT/throughput; keep a generous cap for both modes.
+                    ensure!(queue.len()<16384,"emulator queue full");
                     let max = queue.len() as u64 + 1;
                     stats.queue_max.fetch_max(max, Ordering::Relaxed);
                     queue.push_back((Instant::now()+delay,packet[..n].to_vec(),to));
@@ -220,6 +234,8 @@ async fn fixed_rate_over_lossy_links() -> Result<()> {
     ensure!(len > 0, "NET_LEN must be positive");
     ensure!(bw >= 65536, "NET_BW must be at least 65536 bytes/s");
 
+    let bbr_profile = std::env::var("NET_BBR_PROFILE").unwrap_or_else(|_| "standard".into());
+    Profile::parse(&bbr_profile)?;
     let dir = tempfile::tempdir()?;
     let creds = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let cert = dir.path().join("test.crt");
@@ -239,13 +255,17 @@ async fn fixed_rate_over_lossy_links() -> Result<()> {
             key,
             ..Default::default()
         },
+        congestion: CongestionConfig {
+            kind: Congestion::Bbr,
+            bbr_profile: bbr_profile.clone(),
+        },
         ..Default::default()
     })
     .await?;
     let remote = server.local_addr()?;
     let task = tokio::spawn(server.run());
     println!(
-        "len={len} bw={bw}B/s repeats={repeats}; added_rtt_ms loss_pct download_mbps upload_mbps upload_server_mbps wire_down_KiB wire_up_KiB pkt_down pkt_up drop_down drop_up repeat"
+        "len={len} bw={bw}B/s repeats={repeats} bbr_profile={bbr_profile}; added_rtt_ms loss_pct download_mbps upload_mbps upload_server_mbps wire_down_KiB wire_up_KiB pkt_down pkt_up drop_down drop_up repeat"
     );
     for &rtt in &rtts {
         for &loss in &losses {
@@ -268,6 +288,10 @@ async fn fixed_rate_over_lossy_links() -> Result<()> {
                             up: bw,
                             down: bw,
                             ..Default::default()
+                        },
+                        congestion: CongestionConfig {
+                            kind: Congestion::Bbr,
+                            bbr_profile: bbr_profile.clone(),
                         },
                         ..Default::default()
                     })
@@ -314,5 +338,281 @@ async fn fixed_rate_over_lossy_links() -> Result<()> {
         }
     }
     task.abort();
+    Ok(())
+}
+
+#[test]
+fn bbr_profiles_select_distinct_controllers() -> Result<()> {
+    use quinn::congestion::ControllerFactory as _;
+    let now = std::time::Instant::now();
+    let mut rates = Vec::new();
+    for (text, profile, expected) in [
+        ("standard", Profile::Standard, "standard"),
+        ("conservative", Profile::Conservative, "conservative"),
+        ("aggressive", Profile::Aggressive, "aggressive"),
+    ] {
+        assert_eq!(Profile::parse(text)?, profile);
+        assert_eq!(profile.as_str(), expected);
+        let controller = Arc::new(Factory::with_seed(profile, 1)).build(now, 1200);
+        let metrics = controller.metrics();
+        assert_eq!(metrics.congestion_window, 32 * 1200);
+        rates.push(metrics.pacing_rate.context("missing pacing rate")?);
+    }
+    assert!(rates[1] < rates[0] && rates[0] < rates[2], "{rates:?}");
+    assert_eq!(
+        Profile::parse("turbo").unwrap_err().to_string(),
+        "unsupported BBR profile \"turbo\""
+    );
+    Ok(())
+}
+
+#[test]
+fn congestion_config_accepts_bbr_profile() -> Result<()> {
+    let cfg: ClientConfig = serde_yaml_ng::from_str(
+        "server: 127.0.0.1:443\nauth: x\ncongestion:\n  type: bbr\n  bbrProfile: aggressive\n",
+    )?;
+    assert!(matches!(cfg.congestion.kind, Congestion::Bbr));
+    assert_eq!(cfg.congestion.bbr_profile, "aggressive");
+    let cfg: ServerConfig = serde_yaml_ng::from_str(
+        "listen: 127.0.0.1:0\nauth:\n  type: password\n  password: x\ncongestion:\n  type: reno\n  bbrProfile: ignored\n",
+    )?;
+    assert!(matches!(cfg.congestion.kind, Congestion::Reno));
+    assert_eq!(cfg.congestion.bbr_profile, "ignored");
+    Ok(())
+}
+
+fn parse_congestion_token(text: &str) -> Result<(Congestion, String)> {
+    if text.eq_ignore_ascii_case("reno") {
+        return Ok((Congestion::Reno, String::new()));
+    }
+    let profile = Profile::parse(text)?;
+    Ok((Congestion::Bbr, profile.as_str().to_owned()))
+}
+
+#[tokio::test]
+async fn bbr_profiles_validate_and_transfer_adaptively() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let creds = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+    let cert = dir.path().join("test.crt");
+    let key = dir.path().join("test.key");
+    fs::write(&cert, creds.cert.pem())?;
+    fs::write(&key, creds.signing_key.serialize_pem())?;
+
+    let server_config = |kind, profile: &str| ServerConfig {
+        listen: "127.0.0.1:0".into(),
+        auth: Auth {
+            kind: "password".into(),
+            password: "experiment".into(),
+            ..Default::default()
+        },
+        tls: ServerTls {
+            cert: cert.clone(),
+            key: key.clone(),
+            ..Default::default()
+        },
+        congestion: CongestionConfig {
+            kind,
+            bbr_profile: profile.into(),
+        },
+        ..Default::default()
+    };
+    let client_config = |kind, profile: &str| ClientConfig {
+        server: "127.0.0.1:443".into(),
+        auth: "x".into(),
+        lazy: true,
+        congestion: CongestionConfig {
+            kind,
+            bbr_profile: profile.into(),
+        },
+        ..Default::default()
+    };
+
+    // Unknown BBR profiles are rejected on both sides with upstream's message.
+    let error = Server::validate(&server_config(Congestion::Bbr, "turbo"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("unsupported BBR profile \"turbo\""),
+        "{error}"
+    );
+    let error = match Client::new(client_config(Congestion::Bbr, "turbo")).await {
+        Ok(_) => panic!("invalid BBR profile was accepted by the client"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("unsupported BBR profile \"turbo\""),
+        "{error}"
+    );
+    // Reno ignores the BBR profile, matching upstream normalization.
+    Server::validate(&server_config(Congestion::Reno, "turbo"))?;
+    Client::new(client_config(Congestion::Reno, "turbo")).await?;
+
+    // Every profile (and Reno) completes an adaptive speed test in both
+    // directions, exercising client and server controller factories.
+    // Large enough that the millisecond-resolution server-side timing is nonzero
+    // even on loopback.
+    let len = 4_000_000u32;
+    for (kind, profile) in [
+        (Congestion::Bbr, "standard"),
+        (Congestion::Bbr, "conservative"),
+        (Congestion::Bbr, "aggressive"),
+        (Congestion::Reno, ""),
+    ] {
+        let server = Server::bind(ServerConfig {
+            speed_test: true,
+            ..server_config(kind, profile)
+        })
+        .await?;
+        let remote = server.local_addr()?;
+        let task = tokio::spawn(server.run());
+        let client = Client::new(ClientConfig {
+            server: remote.to_string(),
+            auth: "experiment".into(),
+            tls: ClientTls {
+                sni: "localhost".into(),
+                ca: Some(cert.clone()),
+                ..Default::default()
+            },
+            ..client_config(kind, profile)
+        })
+        .await?;
+        timeout(Duration::from_secs(30), async {
+            let down = client.speed_test(false, len).await?;
+            let (up, up_server) = upload_timed(&client, len).await?;
+            ensure!(
+                down > Duration::ZERO && up > Duration::ZERO && up_server > Duration::ZERO,
+                "zero transfer duration"
+            );
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("adaptive transfer timed out")??;
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "loopback adaptive BBR profile experiment, ~20 seconds"]
+async fn adaptive_bbr_profiles_over_lossy_links() -> Result<()> {
+    let profiles = match std::env::var("NET_PROFILES") {
+        Ok(text) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+        Err(_) => vec![
+            "standard".into(),
+            "conservative".into(),
+            "aggressive".into(),
+        ],
+    };
+    ensure!(!profiles.is_empty(), "NET_PROFILES is empty");
+    let rtts = env_list("NET_RTTS", &[20, 100]);
+    let losses = env_list("NET_LOSSES", &[0, 1]);
+    let len = env_u64("NET_LEN", 1_000_000) as u32;
+    let repeats = env_u64("NET_REPEATS", 1).max(1);
+    ensure!(len > 0, "NET_LEN must be positive");
+
+    let dir = tempfile::tempdir()?;
+    let creds = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+    let cert = dir.path().join("test.crt");
+    let key = dir.path().join("test.key");
+    fs::write(&cert, creds.cert.pem())?;
+    fs::write(&key, creds.signing_key.serialize_pem())?;
+    println!(
+        "len={len} repeats={repeats}; profile added_rtt_ms loss_pct download_mbps upload_mbps upload_server_mbps wire_down_KiB wire_up_KiB pkt_down pkt_up drop_down drop_up repeat"
+    );
+    for name in &profiles {
+        let (kind, bbr_profile) = parse_congestion_token(name)?;
+        let server = Server::bind(ServerConfig {
+            listen: "127.0.0.1:0".into(),
+            speed_test: true,
+            auth: Auth {
+                kind: "password".into(),
+                password: "experiment".into(),
+                ..Default::default()
+            },
+            tls: ServerTls {
+                cert: cert.clone(),
+                key: key.clone(),
+                ..Default::default()
+            },
+            congestion: CongestionConfig {
+                kind,
+                bbr_profile: bbr_profile.clone(),
+            },
+            ..Default::default()
+        })
+        .await?;
+        let remote = server.local_addr()?;
+        let task = tokio::spawn(server.run());
+        for &rtt in &rtts {
+            for &loss in &losses {
+                for repeat in 0..repeats {
+                    let stats = Arc::new(RelayStats::default());
+                    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+                    let addr = socket.local_addr()?;
+                    let path = tokio::spawn(relay(socket, remote, rtt, loss as u8, stats.clone()));
+                    timeout(Duration::from_secs(120), async {
+                        let trial_start = Instant::now();
+                        let client = Client::new(ClientConfig {
+                            server: addr.to_string(),
+                            auth: "experiment".into(),
+                            tls: ClientTls {
+                                sni: "localhost".into(),
+                                ca: Some(cert.clone()),
+                                ..Default::default()
+                            },
+                            congestion: CongestionConfig {
+                                kind,
+                                bbr_profile: bbr_profile.clone(),
+                            },
+                            ..Default::default()
+                        })
+                        .await?;
+                        let connected = trial_start.elapsed();
+                        let base = stats.snapshot();
+                        let down = client.speed_test(false, len).await?;
+                        let after_download = stats.snapshot() - base;
+                        let download_at = trial_start.elapsed();
+                        let (up, up_server) = upload_timed(&client, len).await?;
+                        let upload_at = trial_start.elapsed();
+                        let after_upload = stats.snapshot() - base - after_download;
+                        if std::env::var_os("NET_VERBOSE").is_some() {
+                            eprintln!(
+                                "[adaptive] profile={name} rtt={rtt} loss={loss} repeat={repeat} connect={:.3}s download={:.3}s (at {:.3}s) upload={:.3}s server={:.3}s (at {:.3}s) queue_max={}",
+                                connected.as_secs_f64(),
+                                down.as_secs_f64(),
+                                download_at.as_secs_f64(),
+                                up.as_secs_f64(),
+                                up_server.as_secs_f64(),
+                                upload_at.as_secs_f64(),
+                                stats.queue_max.load(Ordering::Relaxed),
+                            );
+                        }
+                        let download_mbps = 8. * f64::from(len) / down.as_secs_f64() / 1e6;
+                        let upload_mbps = 8. * f64::from(len) / up.as_secs_f64() / 1e6;
+                        let upload_server_mbps = 8. * f64::from(len) / up_server.as_secs_f64() / 1e6;
+                        println!(
+                            "{name} {rtt} {loss} {download_mbps:.2} {upload_mbps:.2} {upload_server_mbps:.2} {:.0} {:.0} {} {} {} {} {repeat}",
+                            after_download.down_bytes as f64 / 1024.,
+                            after_upload.up_bytes as f64 / 1024.,
+                            after_download.down_packets,
+                            after_upload.up_packets,
+                            after_download.down_dropped,
+                            after_upload.up_dropped,
+                        );
+                        anyhow::Ok(())
+                    })
+                    .await
+                    .context("adaptive link trial timed out")??;
+                    path.abort();
+                }
+            }
+        }
+        task.abort();
+    }
     Ok(())
 }

@@ -1,4 +1,5 @@
-# Build context only needs Cargo.toml, Cargo.lock, src/ and Dockerfile.
+# Build context only needs Cargo.toml, Cargo.lock, vendor/, src/ and the
+# Dockerfiles. Everything else is ignored to keep the context small.
 .git
 .github
 .gitignore
@@ -9,12 +10,18 @@ docs
 tests
 examples
 scripts
+tools
 Makefile
 README.md
+CHANGELOG.md
 LICENSE.upstream.md
+geoip.dat
+geosite.dat
 *.key
 *.pem
 *.crt
+*.log
+*.tmp
 .env
 __pycache__
 .DS_Store

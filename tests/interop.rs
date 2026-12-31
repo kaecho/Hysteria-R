@@ -22,12 +22,10 @@
 //!   `iptables -t nat OUTPUT -p udp --dport 20000:20002 -j REDIRECT --to-ports
 //!   <port>` rule (preceded by targetless per-port accounting rules); traffic
 //!   must keep working after the client switches destination ports.
-//! - ECH: Rust client -> official ECH server, including fail-closed rejection of
-//!   a mismatched ECH config and both inline base64 and PEM file inputs.
-//!
-//! Server-side ECH is not implemented by hysteria-r: `ech:` in a Rust server
-//! profile is rejected as an unsupported field, so no Rust-server ECH case is
-//! listed here.
+//! - ECH: Rust client -> official ECH server, including automatic retry with
+//!   the server's retry configs after a mismatched config, and both inline
+//!   base64 and PEM file inputs. Server-side ECH termination and fail-closed
+//!   rejection tests live in `tests/ech.rs` / `tests/interop_ech.rs`.
 //!
 //! Port-hopping isolation: the outer test only invokes `unshare -Urn`. `ip link
 //! set lo up` and the iptables rules are created by the re-executed inner test
@@ -405,8 +403,11 @@ async fn run_interop_inner(
             tail(&server_log, 3000)
         );
 
-        // A mismatched ECH key must fail closed instead of falling back to a
-        // plaintext ClientHello. If it connected, ECH would not be in effect.
+        // A mismatched ECH config is rejected by the server, which returns
+        // retry configs. The Rust client retries once with those configs and
+        // must then connect; if ECH were not enforced, the initial offer would
+        // have been accepted instead. Fail-closed rejection (server without
+        // ECH keys) is covered by tests/ech.rs.
         let (_, wrong_list) = generate_ech_key(official, workspace, "wrong-ech.pem", None).await?;
         ensure!(
             wrong_list != expected_list,
@@ -418,14 +419,13 @@ async fn run_interop_inner(
         )?;
         let out = run_rust_ping(&wrong_config).await?;
         ensure!(
-            !out.status.success(),
-            "Rust client with a mismatched ECH config unexpectedly connected; ECH is not being enforced:\n{}",
+            out.status.success(),
+            "Rust client with a mismatched ECH config did not recover via server retry configs:\n{}",
             describe_output(&out)
         );
-        let stderr = String::from_utf8_lossy(&out.stderr);
         ensure!(
-            stderr.contains("EncryptedClientHello") || stderr.contains("ECH"),
-            "mismatched ECH config failed without an ECH rejection:\n{}",
+            String::from_utf8_lossy(&out.stdout).contains("RTT"),
+            "Rust client ECH retry printed no RTT:\n{}",
             describe_output(&out)
         );
 

@@ -4,8 +4,8 @@
 # Used by the "prepare" job in .github/workflows/release.yml, and usable
 # locally for a dry run:
 #
-#   EVENT_NAME=push REF_NAME=v0.3.0 ./scripts/release_meta.sh
-#   EVENT_NAME=workflow_dispatch DISPATCH_TAG=v0.3.0 ./scripts/release_meta.sh
+#   EVENT_NAME=push REF_NAME=v0.4.0 ./scripts/release_meta.sh
+#   EVENT_NAME=workflow_dispatch DISPATCH_TAG=v0.4.0 ./scripts/release_meta.sh
 #
 # Environment:
 #   EVENT_NAME      github.event_name: "push" or "workflow_dispatch"
@@ -17,7 +17,8 @@
 # Validates that the tag matches Cargo.toml, that Cargo.lock agrees with the
 # package version (release builds use --locked), and that an existing tag points
 # at the checked-out commit. Outputs: tag, version, prerelease, make_latest,
-# source_date_epoch.
+# source_date_epoch. The release workflow also uses `version` and `prerelease`
+# to tag the GHCR image (stable releases additionally move `latest`).
 
 set -euo pipefail
 
@@ -71,7 +72,7 @@ case "$event_name" in
 esac
 
 tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
-[[ "$tag" =~ $tag_re ]] || fail "tag '$tag' is not a v-prefixed semver tag (for example v0.3.0)"
+[[ "$tag" =~ $tag_re ]] || fail "tag '$tag' is not a v-prefixed semver tag (for example v0.4.0)"
 [ "$tag" = "v$version" ] || fail "tag '$tag' does not match Cargo.toml version '$version' (expected 'v$version')"
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "release metadata must be computed inside a git checkout"
@@ -90,7 +91,7 @@ fi
 source_date_epoch="$(git log -1 --format=%ct HEAD 2>/dev/null || echo 0)"
 [[ "$source_date_epoch" =~ ^[0-9]+$ ]] || source_date_epoch=0
 
-# A pre-release version (e.g. 0.3.0-rc.1) becomes a GitHub pre-release and must
+# A pre-release version (e.g. 0.4.0-rc.1) becomes a GitHub pre-release and must
 # not replace the latest stable release.
 core_version="${version%%+*}"
 prerelease=false

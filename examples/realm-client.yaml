@@ -1,0 +1,25 @@
+# Realms 客户端示例。详见 docs/realm.md。
+# 需要兼容 Hysteria Realms 的 rendezvous 服务（Hysteria-R 不内置 rendezvous 服务端）与 STUN 服务器。
+# 把下面的 rendezvous 地址、token、realmID 替换为真实值；URI 的 stun= 参数可覆盖 realm.stunServers。
+# 服务端使用 examples/realm-server.yaml（同一 rendezvous/token/realmID）。
+# 校验：./target/release/hysteria-r check -c examples/realm-client.yaml（不联网）
+server: "realm://replace-with-realm-token@rendezvous.example.com:443/my-realm?lport=4433&stun=stun.example.com:3478"
+auth: "demo:local-demo-only"
+tls:
+  sni: server.example.com       # 真实服务端域名；省略时默认取 rendezvous 主机名
+  ca: server.crt                # 验证服务端 QUIC 证书（与服务端 tls.cert 对应）
+realm:
+  # stunServers:                # 可选；URI 的 stun= 参数优先
+  #   - stun.example.com:3478
+  stunTimeout: 4s               # 默认 4s（1ms–600s）
+  punchTimeout: 10s             # 默认 10s（1ms–600s）
+  insecure: false               # 仅跳过 rendezvous HTTPS 证书校验；不影响 QUIC TLS 校验
+  ipMode: dual                  # v4 / v6 / dual（默认 dual）
+  portMapping:
+    enabled: false              # 尽力尝试 NAT-PMP / PCP / UPnP IGD
+    timeout: 10s
+    lifetime: 10m
+socks5:
+  listen: 127.0.0.1:1080
+http:
+  listen: 127.0.0.1:1080

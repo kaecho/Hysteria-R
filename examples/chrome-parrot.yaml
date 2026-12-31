@@ -1,0 +1,16 @@
+# ChromeParrot 客户端示例。详见 docs/chrome-parrot.md。
+# 客户端默认启用 ChromeParrot（quic.disableChromeParrot 默认 false）；本示例显式关闭以演示回退到普通 Quinn/rustls 握手。
+# 如需默认 ChromeParrot，删除 quic.disableChromeParrot 一行即可。
+# 先执行：./target/release/hysteria-r cert --host localhost
+# 校验：./target/release/hysteria-r check -c examples/chrome-parrot.yaml
+server: 127.0.0.1:8443
+auth: "demo:local-demo-only"
+tls:
+  sni: localhost
+  ca: server.crt
+quic:
+  disableChromeParrot: true
+socks5:
+  listen: 127.0.0.1:1080
+http:
+  listen: 127.0.0.1:1080

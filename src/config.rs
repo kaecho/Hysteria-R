@@ -119,6 +119,9 @@ pub struct ClientConfig {
     pub udp_tproxy: Option<UdpTProxy>,
     #[serde(rename = "tcpRedirect")]
     pub tcp_redirect: Option<TcpRedirect>,
+    pub tun: Option<Tun>,
+    pub mimic: Mimic,
+    pub realm: Realm,
     pub lazy: bool,
     pub fast_open: bool,
     #[serde(skip)]
@@ -156,6 +159,8 @@ pub struct TransportUdp {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct TcpTProxy {
     pub listen: String,
+    /// Opt-in Linux firewall/policy-routing setup for this listener.
+    pub auto_firewall: bool,
 }
 
 #[derive(Default, Clone, Deserialize)]
@@ -163,12 +168,16 @@ pub struct TcpTProxy {
 pub struct UdpTProxy {
     pub listen: String,
     pub timeout: Option<String>,
+    /// Opt-in Linux firewall/policy-routing setup for this listener.
+    pub auto_firewall: bool,
 }
 
 #[derive(Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct TcpRedirect {
     pub listen: String,
+    /// Opt-in Linux firewall setup for this listener.
+    pub auto_firewall: bool,
 }
 
 #[derive(Default, Clone, Deserialize)]
@@ -186,10 +195,12 @@ pub struct ClientTls {
 }
 
 #[derive(Default, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct CongestionConfig {
     #[serde(rename = "type")]
     pub kind: Congestion,
+    /// BBR variant: `standard` (default), `conservative` or `aggressive`.
+    pub bbr_profile: String,
 }
 
 #[derive(Default, Clone, Deserialize)]
@@ -204,6 +215,166 @@ pub struct Quic {
     pub max_stream_receive_window: Option<u64>,
     pub init_conn_receive_window: Option<u64>,
     pub max_conn_receive_window: Option<u64>,
+    /// Client-only: disable the default Chrome-like QUIC fingerprint.
+    pub disable_chrome_parrot: bool,
+    /// Server-only: do not send stateless reset tokens.
+    pub disable_stateless_reset: bool,
+    pub sockopts: Sockopts,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Sockopts {
+    pub bind_interface: Option<String>,
+    pub fwmark: Option<u32>,
+    pub fd_control_unix_socket: Option<String>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Mimic {
+    pub enabled: bool,
+    pub interface: String,
+    pub xdp_mode: String,
+    pub path: String,
+    pub extra_args: Vec<String>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Realm {
+    pub stun_servers: Vec<String>,
+    pub stun_timeout: Option<String>,
+    pub punch_timeout: Option<String>,
+    pub heartbeat_interval: Option<String>,
+    pub insecure: bool,
+    pub ip_mode: String,
+    pub port_mapping: PortMapping,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct PortMapping {
+    pub enabled: bool,
+    pub timeout: Option<String>,
+    pub lifetime: Option<String>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Tun {
+    pub name: String,
+    pub mtu: Option<u32>,
+    pub timeout: Option<String>,
+    pub address: TunAddress,
+    pub route: Option<TunRoute>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct TunAddress {
+    pub ipv4: String,
+    pub ipv6: String,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct TunRoute {
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+    pub ipv4_exclude: Vec<String>,
+    pub ipv6_exclude: Vec<String>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Resolver {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub tcp: ResolverTcp,
+    pub udp: ResolverUdp,
+    pub tls: ResolverTls,
+    pub https: ResolverHttps,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResolverTcp {
+    pub addr: String,
+    pub timeout: Option<String>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResolverUdp {
+    pub addr: String,
+    pub timeout: Option<String>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResolverTls {
+    pub addr: String,
+    pub timeout: Option<String>,
+    pub sni: String,
+    pub insecure: bool,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResolverHttps {
+    pub addr: String,
+    pub timeout: Option<String>,
+    pub sni: String,
+    pub insecure: bool,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Sniff {
+    pub enable: bool,
+    pub timeout: Option<String>,
+    pub rewrite_domain: bool,
+    pub tcp_ports: String,
+    pub udp_ports: String,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Outbound {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub direct: OutboundDirect,
+    pub socks5: OutboundSocks5,
+    pub http: OutboundHttp,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct OutboundDirect {
+    pub mode: String,
+    #[serde(rename = "bindIPv4")]
+    pub bind_ipv4: String,
+    #[serde(rename = "bindIPv6")]
+    pub bind_ipv6: String,
+    pub bind_device: String,
+    pub fast_open: bool,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct OutboundSocks5 {
+    pub addr: String,
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct OutboundHttp {
+    pub url: String,
+    pub insecure: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -232,6 +403,9 @@ pub struct ServerConfig {
     pub auth: Auth,
     pub tls: ServerTls,
     pub acme: Option<Acme>,
+    pub ech: Option<ServerEch>,
+    pub mimic: Mimic,
+    pub realm: Realm,
     pub quic: Quic,
     pub obfs: Option<Obfs>,
     pub congestion: CongestionConfig,
@@ -239,7 +413,10 @@ pub struct ServerConfig {
     #[serde(rename = "disableUDP")]
     pub disable_udp: bool,
     pub udp_idle_timeout: Option<String>,
+    pub resolver: Resolver,
+    pub sniff: Sniff,
     pub acl: Acl,
+    pub outbounds: Vec<Outbound>,
     pub traffic_stats: Option<Stats>,
     pub masquerade: Option<Masquerade>,
     pub speed_test: bool,
@@ -264,10 +441,43 @@ pub struct Acme {
     pub listen_host: String,
     pub http: AcmeHttp,
     pub tls: AcmeTls,
+    pub dns: AcmeDns,
+    /// Explicit external account binding for CAs that require EAB (ZeroSSL is
+    /// auto-fetched when `ca: zerossl` and an email are configured).
+    pub eab: Option<AcmeEab>,
+    /// Legacy compatibility switches used when `type` is empty.
+    #[serde(rename = "disableHTTP")]
+    pub disable_http: bool,
+    #[serde(rename = "disableTLSALPN")]
+    pub disable_tls_alpn: bool,
+    #[serde(rename = "altHTTPPort")]
+    pub alt_http_port: Option<u16>,
+    #[serde(rename = "altTLSALPNPort")]
+    pub alt_tls_alpn_port: Option<u16>,
     /// Skip ACME directory certificate verification (for private test CAs).
     pub insecure: bool,
     /// Extra root certificate(s) for a private ACME directory.
     pub ca_file: Option<PathBuf>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct AcmeEab {
+    pub kid: String,
+    pub hmac_key: String,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct AcmeDns {
+    pub name: String,
+    pub config: BTreeMap<String, String>,
+}
+
+#[derive(Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct ServerEch {
+    pub key_path: PathBuf,
 }
 
 #[derive(Default, Clone, Deserialize)]
@@ -289,6 +499,9 @@ pub struct ServerTls {
     pub key: PathBuf,
     #[serde(rename = "clientCA")]
     pub client_ca: Option<PathBuf>,
+    /// `dns-san` (default), `strict` or `disable`.
+    #[serde(rename = "sniGuard")]
+    pub sni_guard: String,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -302,19 +515,34 @@ pub struct Auth {
     pub http: Option<HttpAuth>,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct HttpAuth {
     pub url: String,
+    pub insecure: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Acl {
     pub file: Option<PathBuf>,
     pub inline: Vec<String>,
+    pub rules: Vec<AclRule>,
+    pub rules_file: Option<PathBuf>,
     pub geoip: Option<PathBuf>,
     pub geosite: Option<PathBuf>,
+    pub geo_update_interval: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct AclRule {
+    pub outbound: String,
+    #[serde(rename = "match")]
+    pub match_expr: String,
+    pub hijack: String,
+    pub legacy: String,
+    pub legacy_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -325,13 +553,29 @@ pub struct Stats {
     pub secret: String,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Masquerade {
     #[serde(rename = "type")]
     pub kind: String,
     pub string: Option<StaticPage>,
     pub file: Option<FileRoot>,
+    pub proxy: Option<MasqueradeProxy>,
+    #[serde(rename = "listenHTTP")]
+    pub listen_http: String,
+    #[serde(rename = "listenHTTPS")]
+    pub listen_https: String,
+    #[serde(rename = "forceHTTPS")]
+    pub force_https: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct MasqueradeProxy {
+    pub url: String,
+    pub rewrite_host: bool,
+    pub x_forwarded: bool,
+    pub insecure: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -655,9 +899,50 @@ fn uri_with_placeholder_port(raw: &str) -> String {
     )
 }
 
+impl ServerConfig {
+    /// Validate fields that are shared by `check --server`, `Server::validate`
+    /// and `Server::bind`. Feature-specific validation (ACL, resolver, ACME,
+    /// ECH, realm, port ranges) is performed by the respective modules.
+    pub fn validate_common(&self) -> Result<()> {
+        crate::mimic::validate(&self.mimic)?;
+        crate::certloader::SniGuard::parse(&self.tls.sni_guard)?;
+        if self.quic.sockopts.bind_interface.is_some()
+            || self.quic.sockopts.fwmark.is_some()
+            || self.quic.sockopts.fd_control_unix_socket.is_some()
+        {
+            bail!("quic.sockopts is only supported for clients");
+        }
+        if self.mimic.enabled && (self.listen.contains('-') || self.listen.contains(',')) {
+            bail!("mimic cannot be used with a server port range");
+        }
+        if let Some(masquerade) = &self.masquerade {
+            crate::masq::validate(masquerade)?;
+        }
+        if matches!(self.congestion.kind, Congestion::Bbr) {
+            crate::bbr::Profile::parse(&self.congestion.bbr_profile)?;
+        }
+        Ok(())
+    }
+}
+
 impl ClientConfig {
     pub fn normalize(&mut self) -> Result<()> {
-        if self.server.contains("://") {
+        let realm_addr = crate::realm::parse_client_addr(&self.server)?;
+        if let Some(addr) = &realm_addr {
+            crate::realm::validate_client(&self.realm, addr)?;
+            if self.tls.sni.is_empty() {
+                self.tls.sni = addr.host.clone();
+            }
+            self.server_host = addr.host.clone();
+            self.server_ports.clear();
+            self.hop_min = None;
+            self.hop_max = None;
+            ensure!(
+                hop_range(&self.transport.udp)?.is_none(),
+                "port hopping is not supported with realms"
+            );
+        }
+        if realm_addr.is_none() && self.server.contains("://") {
             let raw = self.server.trim().to_string();
             let range = uri_port_spec(&raw);
             let parsed = if range.is_some() {
@@ -735,13 +1020,15 @@ impl ClientConfig {
         if let Some(obfs) = &self.obfs {
             obfs.validate()?;
         }
-        let (host, port_spec) = split_server(&self.server, Some(443))?;
-        let ports = parse_ports(&port_spec)?;
-        self.server = format_server(&host, &port_spec);
-        self.server_host = host.clone();
-        self.server_ports = ports;
-        if self.tls.sni.is_empty() {
-            self.tls.sni = host;
+        if realm_addr.is_none() {
+            let (host, port_spec) = split_server(&self.server, Some(443))?;
+            let ports = parse_ports(&port_spec)?;
+            self.server = format_server(&host, &port_spec);
+            self.server_host = host.clone();
+            self.server_ports = ports;
+            if self.tls.sni.is_empty() {
+                self.tls.sni = host;
+            }
         }
         ensure!(
             !self.auth.is_empty()
@@ -760,14 +1047,16 @@ impl ClientConfig {
             matches!(self.transport.kind.as_str(), "" | "udp"),
             "unsupported transport type"
         );
-        let hop = hop_range(&self.transport.udp)?;
-        if self.server_ports.len() > 1 {
-            let (min, max) = hop.unwrap_or((Duration::from_secs(30), Duration::from_secs(30)));
-            self.hop_min = Some(min);
-            self.hop_max = Some(max);
-        } else {
-            self.hop_min = None;
-            self.hop_max = None;
+        if realm_addr.is_none() {
+            let hop = hop_range(&self.transport.udp)?;
+            if self.server_ports.len() > 1 {
+                let (min, max) = hop.unwrap_or((Duration::from_secs(30), Duration::from_secs(30)));
+                self.hop_min = Some(min);
+                self.hop_max = Some(max);
+            } else {
+                self.hop_min = None;
+                self.hop_max = None;
+            }
         }
         if let Some(s) = &self.socks5 {
             s.validate(true)?;
@@ -795,6 +1084,24 @@ impl ClientConfig {
             ensure_linux("tcpRedirect")?;
             listen_addr(&t.listen)?;
         }
+        crate::transparent::validate(self)?;
+        if let Some(tun) = &self.tun {
+            crate::tun::validate_config(tun)?;
+        }
+        crate::sockopts::validate(&self.quic.sockopts)?;
+        crate::mimic::validate(&self.mimic)?;
+        self.congestion.bbr_profile = match self.congestion.kind {
+            Congestion::Bbr => crate::bbr::Profile::parse(&self.congestion.bbr_profile)?
+                .as_str()
+                .to_owned(),
+            Congestion::Reno => String::new(),
+        };
+        if self.mimic.enabled && self.server_ports.len() > 1 {
+            bail!("mimic cannot be used with port hopping");
+        }
+        if self.mimic.enabled && realm_addr.is_some() {
+            bail!("mimic cannot be used with realms");
+        }
         Ok(())
     }
 
@@ -802,6 +1109,10 @@ impl ClientConfig {
         use base64::Engine;
         let mut c = self.clone();
         c.normalize()?;
+        ensure!(
+            crate::realm::parse_client_addr(&c.server)?.is_none(),
+            "realm profiles cannot be shared as hysteria2:// URIs"
+        );
         let secret = utf8_percent_encode(&c.auth, NON_ALPHANUMERIC);
         let mut q = url::form_urlencoded::Serializer::new(String::new());
         q.append_pair("sni", &c.tls.sni);
