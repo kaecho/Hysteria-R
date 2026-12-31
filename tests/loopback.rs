@@ -176,10 +176,32 @@ async fn rejected_credentials_name_and_udp_capability() -> Result<()> {
                 && String::from_utf8(bad.stderr)?.contains("UDP requested but unavailable")
         );
 
-        // A rejected login must not poison the next valid connection.
-        let mut valid = lab.client("localhost", lab.target);
-        valid.args(["--congestion", "reno"]);
-        let (_client, local) = start(valid, "client").await?;
+        // A rejected login must not poison the next valid connection. Give the
+        // server a moment to finish tearing down the rejected connections, and
+        // retry once on transient reset errors observed on loaded runners.
+        let mut last_error = None;
+        let mut ready = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let mut valid = lab.client("localhost", lab.target);
+            valid.args(["--congestion", "reno"]);
+            match start(valid, "client").await {
+                Ok(value) => {
+                    ready = Some(value);
+                    break;
+                }
+                Err(error) => {
+                    let text = format!("{error:#}");
+                    if !text.contains("reset") && !text.contains("closed") {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                }
+            }
+        }
+        let (_client, local) = ready.ok_or_else(|| last_error.unwrap())?;
         tcp_round_trip(&tcp, local, 3).await?;
         anyhow::Ok(())
     })

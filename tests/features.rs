@@ -94,6 +94,7 @@ async fn gecko_carries_tcp_and_udp_both_ways() -> Result<()> {
         let server = server(&cert, &key, Some(obfs.clone())).await?;
         let addr = server.local_addr()?;
         tokio::spawn(server.run());
+        tokio::time::sleep(Duration::from_millis(50)).await;
 
         let echo = TcpListener::bind("127.0.0.1:0").await?;
         let echo_addr = echo.local_addr()?;
@@ -175,6 +176,7 @@ async fn port_hopping_migrates_an_existing_connection() -> Result<()> {
         let server = server(&cert, &key, None).await?;
         let server_addr = server.local_addr()?;
         tokio::spawn(server.run());
+        tokio::time::sleep(Duration::from_millis(50)).await;
 
         let echo = TcpListener::bind("127.0.0.1:0").await?;
         let echo_addr = echo.local_addr()?;

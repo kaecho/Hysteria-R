@@ -988,6 +988,8 @@ impl Lab {
                 eprintln!("realm test server ended: {err:#}");
             }
         });
+        // Let the accept loop start before the first handshake.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         Ok((addr, task))
     }
 }

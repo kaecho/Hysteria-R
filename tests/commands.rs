@@ -852,7 +852,12 @@ impl MockServer {
             loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On Windows, accepted sockets can inherit the
+                        // listener's nonblocking mode; force blocking I/O so
+                        // the response is written in full.
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                         let mut request = Vec::new();
                         let mut buf = [0u8; 1024];
                         loop {
@@ -876,7 +881,9 @@ impl MockServer {
                             "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
-                        let _ = stream.write_all(response.as_bytes());
+                        if stream.write_all(response.as_bytes()).is_err() {
+                            continue;
+                        }
                         let _ = stream.flush();
                         // Half-close and briefly drain so the response is fully
                         // delivered before the socket is dropped. On Windows an
