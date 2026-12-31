@@ -13,3 +13,7 @@ updates:
       github-actions:
         patterns:
           - '*'
+    ignore:
+      # The Rust toolchain is pinned together with the release matrix and
+      # Dockerfile; bump it deliberately rather than through Dependabot.
+      - dependency-name: 'dtolnay/rust-toolchain'
