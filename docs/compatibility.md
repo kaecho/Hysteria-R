@@ -266,6 +266,12 @@ v0.4.0 固定速率与自适应 BBR 三档数据、命令与限制详见 [BBR �
 - Release [v0.4.0](https://github.com/kaecho/Hysteria-R/releases/tag/v0.4.0) 为 Latest，包含 7 个归档 + `SHA256SUMS`；GHCR `ghcr.io/kaecho/hysteria-r` 为 public，tags `0.4.0`、`v0.4.0`、`latest`，平台 `linux/amd64`、`linux/arm64`。
 - 本地验证（ci-dev2 及 lead）：`scripts/runtime_smoke.py` 对 glibc 与 musl x86_64 二进制通过；`scripts/test_release_tooling.py` 9 项通过；stub 打包/校验 7 归档通过；`actionlint`/`hadolint`/`py_compile`/`bash -n` 通过。
 
+**GitHub Actions 实测（v0.4.1）**：
+
+- Release 工作流 [53145532438](https://github.com/kaecho/Hysteria-R/actions/runs/53145532438)（tag `v0.4.1`，commit `12dc12e`）全部 job 成功：`prepare`、7 个原生构建、`SHA256SUMS` 生成与 `verify_release.py` 校验、发布前对 Linux glibc/musl x86_64 产物运行 `runtime_smoke.py`、GitHub Release 发布、GHCR 多架构镜像构建推送与验证。
+- Release [v0.4.1](https://github.com/kaecho/Hysteria-R/releases/tag/v0.4.1) 为 Latest，包含 7 个归档 + `SHA256SUMS`；`hysteria-r_0.4.1_linux_x86_64-musl.tar.gz` SHA256 `395c7677b94099480f20511152b5cf7e3603300c0150d78866bb926f069dfe0b`，`hysteria-r_0.4.1_linux_aarch64-musl.tar.gz` SHA256 `0cef1a5d1f79843b2988f823a354191b2e403cc5bfddc33a706a51474dfcb2a4`（发布后重新下载并用 `sha256sum -c` 校验通过；x86_64 运行输出 `hysteria-r 0.4.1`，aarch64 为静态 ELF 且无 `PT_INTERP`）。GHCR `ghcr.io/kaecho/hysteria-r` tags `0.4.1`、`v0.4.1`、`latest`，index digest `sha256:b9bcf587ec22c53ec517692f935d1cdfb256e19e972bb023be9f40e1002eb`，平台 `linux/amd64`、`linux/arm64`。
+- CI 运行 [53145519184](https://github.com/kaecho/Hysteria-R/actions/runs/53145519184)（commit `12dc12e`）：`fmt`、`clippy`、`test`（Linux release 全量测试 + 运行时冒烟）、`musl`（x86_64 + aarch64）、`tooling`、`docker` 与 Windows 运行时全部通过；macOS arm64/x86_64 因新增 `config_compat` 用例使用 TUN 名 `hytun0`（macOS 要求 `utunN`）失败，已由后续提交改为 `utun8`（Linux/macOS/Windows 均有效，本地 `config_compat` 12/12 通过）。
+
 ### v0.4.0 发布与真实公网部署验证
 
 在 Oracle Cloud `SanJose02-amd`（`129.159.44.80`，Ubuntu 18.04.6 LTS，glibc 2.27，kernel 5.4）上用 **Release 的 musl 静态产物**部署服务端，验证发布资产与真实公网链路（不使用本地回环或官方服务端）：

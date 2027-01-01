@@ -600,10 +600,12 @@ fn zero_values_and_yaml_nulls_follow_upstream_defaults() {
     }
 
     // Bare `0` also means "default" for client TUN timeouts and forwarding.
+    // Use a `utunN` name so the validation check below also holds on macOS
+    // (Linux and Windows accept the same name).
     let path = write(
         &dir,
         "client.yaml",
-        "server: example.com\nauth: secret\ntun: {name: hytun0, mtu: 0, timeout: 0}\ntcpForwarding:\n  - {listen: 127.0.0.1:0, remote: 127.0.0.1:1, timeout: 0}\n",
+        "server: example.com\nauth: secret\ntun: {name: utun8, mtu: 0, timeout: 0}\ntcpForwarding:\n  - {listen: 127.0.0.1:0, remote: 127.0.0.1:1, timeout: 0}\n",
     );
     let mut cfg: ClientConfig = config::load(&path).unwrap();
     let tun = cfg.tun.as_ref().unwrap();
