@@ -1,0 +1,54 @@
+# Shape of the deployed server config on john-jp (107), with the
+# `sniff.enabled` typo corrected to the official `sniff.enable`. Secrets and
+# certificate paths are placeholders.
+listen: realm://public@realm.hy2.io/fedcba98-7654-3210-fedc-ba9876543210
+auth:
+  type: password
+  password: fedcba98-7654-3210-fedc-ba9876543210
+ignoreClientBandwidth: false
+quic:
+  initStreamReceiveWindow: 17600000
+  maxStreamReceiveWindow: 26400000
+  initConnReceiveWindow: 44000000
+  maxConnReceiveWindow: 66000000
+  maxIdleTimeout: 30s
+  maxIncomingStreams: 1024
+  disablePathMTUDiscovery: false
+bandwidth:
+  up: 220mbps
+  down: 44mbps
+masquerade:
+  type: string
+  string:
+    content: HelloWorld
+    headers:
+      content-type: text/plain
+      custom-stuff: HelloWorld
+    statusCode: 200
+speedTest: true
+tls:
+  cert: /etc/web/a.crt
+  key: /etc/web/a.key
+  sniGuard: strict
+sniff:
+  enable: true
+  timeout: 2s
+  rewriteDomain: false
+  tcpPorts: 80,443
+  udpPorts: 80,443
+outbounds:
+  - name: hihy
+    type: direct
+    direct:
+      mode: auto
+      fastOpen: false
+  - name: v4_only
+    type: direct
+    direct:
+      mode: 4
+      fastOpen: false
+  - name: v6_only
+    type: direct
+    direct:
+      mode: 6
+      fastOpen: false

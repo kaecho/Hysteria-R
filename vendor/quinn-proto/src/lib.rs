@@ -334,3 +334,7 @@ const MAX_UDP_PAYLOAD: u16 = 65527;
 const TIMER_GRANULARITY: Duration = Duration::from_millis(1);
 /// Maximum number of streams that can be uniquely identified by a stream ID
 const MAX_STREAM_COUNT: u64 = 1 << 60;
+/// Chrome's pinned initial connection-level receive window (transport parameter).
+const CHROME_INITIAL_MAX_DATA: u64 = 15_728_640;
+/// Chrome's pinned initial stream-level receive window (transport parameter).
+const CHROME_INITIAL_MAX_STREAM_DATA: u64 = 6_291_456;

@@ -200,10 +200,12 @@ impl TransportParameters {
             // and the ChromeParrot overrides in upstream quic-go's populateConfig.
             params.max_idle_timeout = VarInt(30_000);
             params.max_udp_payload_size = VarInt(1472);
-            params.initial_max_data = VarInt(15_728_640);
-            params.initial_max_stream_data_bidi_local = VarInt(6_291_456);
-            params.initial_max_stream_data_bidi_remote = VarInt(6_291_456);
-            params.initial_max_stream_data_uni = VarInt(6_291_456);
+            params.initial_max_data = VarInt(crate::CHROME_INITIAL_MAX_DATA);
+            params.initial_max_stream_data_bidi_local =
+                VarInt(crate::CHROME_INITIAL_MAX_STREAM_DATA);
+            params.initial_max_stream_data_bidi_remote =
+                VarInt(crate::CHROME_INITIAL_MAX_STREAM_DATA);
+            params.initial_max_stream_data_uni = VarInt(crate::CHROME_INITIAL_MAX_STREAM_DATA);
             params.initial_max_streams_bidi = VarInt(100);
             params.initial_max_streams_uni = VarInt(103);
             params.max_datagram_frame_size = Some(VarInt(65_536));
@@ -1147,5 +1149,62 @@ mod test {
         };
         high_limit.validate_resumption_from(&low_limit).unwrap();
         low_limit.validate_resumption_from(&high_limit).unwrap_err();
+    }
+
+    #[test]
+    fn chrome_parrot_pins_initial_windows_but_keeps_configured_maxima() {
+        let mut config = TransportConfig::default();
+        config.stream_receive_window(23_100_000u32.into());
+        config.receive_window(57_750_000u32.into());
+        config.chrome_parrot();
+
+        // Effective receive windows keep the configured maxima, like quic-go's
+        // max(config, initial) auto-tuning ceiling.
+        assert_eq!(u64::from(config.stream_receive_window), 23_100_000);
+        assert_eq!(u64::from(config.receive_window), 57_750_000);
+
+        // The advertised transport parameters remain Chrome's exact initial
+        // values so the handshake fingerprint is unchanged.
+        let params = TransportParameters::new(
+            &config,
+            &EndpointConfig::default(),
+            &crate::cid_generator::RandomConnectionIdGenerator::new(8),
+            ConnectionId::new(&[]),
+            None,
+            &mut rand::rng(),
+        );
+        assert_eq!(u64::from(params.initial_max_data), 15_728_640);
+        assert_eq!(
+            u64::from(params.initial_max_stream_data_bidi_local),
+            6_291_456
+        );
+        assert_eq!(
+            u64::from(params.initial_max_stream_data_bidi_remote),
+            6_291_456
+        );
+        assert_eq!(u64::from(params.initial_max_stream_data_uni), 6_291_456);
+        assert_eq!(u64::from(params.max_udp_payload_size), 1472);
+
+        // Configured maxima below Chrome's initial windows are raised to them,
+        // matching max(config, initial).
+        let mut small = TransportConfig::default();
+        small.stream_receive_window(1_000_000u32.into());
+        small.receive_window(2_000_000u32.into());
+        small.chrome_parrot();
+        assert_eq!(u64::from(small.stream_receive_window), 6_291_456);
+        assert_eq!(u64::from(small.receive_window), 15_728_640);
+        let params = TransportParameters::new(
+            &small,
+            &EndpointConfig::default(),
+            &crate::cid_generator::RandomConnectionIdGenerator::new(8),
+            ConnectionId::new(&[]),
+            None,
+            &mut rand::rng(),
+        );
+        assert_eq!(u64::from(params.initial_max_data), 15_728_640);
+        assert_eq!(
+            u64::from(params.initial_max_stream_data_bidi_remote),
+            6_291_456
+        );
     }
 }

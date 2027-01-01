@@ -50,7 +50,7 @@ transport:
 
 - `hopInterval` 与 `minHopInterval`/`maxHopInterval` 不能同时设置。
 - `minHopInterval` 和 `maxHopInterval` 必须成对出现，且 `min <= max`。
-- 每个间隔必须在 `5s` 到 `3600s` 之间。
+- 每个间隔必须不小于 `5s`（与上游一致，无上限）；`0s` 视为未设置。
 - 多端口且未设置任何间隔时，按固定 `30s` 处理。
 
 ### 切换行为

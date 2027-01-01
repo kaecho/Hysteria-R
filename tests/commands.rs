@@ -140,9 +140,10 @@ fn client_qr_warns_and_prints_uri_and_qr() {
     assert!(text.contains('█'), "QR missing:\n{text}");
     assert!(text.lines().count() >= 10, "{text}");
     let err = stderr(&out);
-    assert!(err.contains("--qr is deprecated"), "{err}");
+    assert!(err.contains("--qr flag is deprecated"), "{err}");
     assert!(
-        err.contains("use this URI to share your server: hysteria2://"),
+        err.contains("use this URI to share your server")
+            && err.contains("{\"uri\": \"hysteria2://"),
         "{err}"
     );
 
@@ -158,18 +159,24 @@ fn client_qr_warns_and_prints_uri_and_qr() {
             parsed.push(value);
         }
     }
-    assert!(parsed.len() >= 2, "expected JSON log lines:\n{err}");
-    assert_eq!(parsed[0]["level"], "warn");
+    assert!(parsed.len() >= 3, "expected JSON log lines:\n{err}");
+    let warn = parsed
+        .iter()
+        .find(|value| value["level"] == "warn")
+        .expect("warning log line");
     assert!(
-        parsed[0]["msg"]
+        warn["msg"]
             .as_str()
             .unwrap()
-            .contains("--qr is deprecated"),
+            .contains("--qr flag is deprecated"),
         "{err}"
     );
-    assert_eq!(parsed[1]["level"], "info");
+    let info = parsed
+        .iter()
+        .find(|value| value["msg"] == "use this URI to share your server")
+        .expect("share URI log line");
     assert!(
-        parsed[1]["msg"].as_str().unwrap().contains("hysteria2://"),
+        info["uri"].as_str().unwrap().starts_with("hysteria2://"),
         "{err}"
     );
 
@@ -795,10 +802,12 @@ fn log_level_and_format_errors_and_env_defaults() {
         .output()
         .unwrap();
     ok(&flag_wins);
+    let flag_err = stderr(&flag_wins);
+    let first = flag_err.lines().next().unwrap_or_default();
     assert!(
-        stderr(&flag_wins).contains("info: certificate generation mode"),
+        first.contains("\x1b[34mINFO\x1b[0m\tcertificate generation mode"),
         "{}",
-        stderr(&flag_wins)
+        flag_err
     );
 
     let bad_env = Command::new(BIN)
@@ -830,7 +839,12 @@ fn log_level_and_format_errors_and_env_defaults() {
         ],
     );
     ok(&text);
-    assert!(stderr(&text).starts_with("info: "), "{}", stderr(&text));
+    let text_err = stderr(&text);
+    let first = text_err.lines().next().unwrap_or_default();
+    assert!(
+        first.contains("\x1b[34mINFO\x1b[0m\tcertificate generation mode"),
+        "{text_err}"
+    );
 }
 
 /// Tiny one-shot HTTP server for hermetic `check-update` tests.
@@ -1138,6 +1152,11 @@ impl Drop for ChildGuard {
     }
 }
 
+fn parse_console_fields(line: &str) -> Option<serde_json::Value> {
+    let fields = line.rsplit('\t').next()?;
+    serde_json::from_str(fields).ok()
+}
+
 fn start_test_server(dir: &Path) -> (ChildGuard, SocketAddr) {
     let mut child = Command::new(BIN)
         .current_dir(dir)
@@ -1154,10 +1173,8 @@ fn start_test_server(dir: &Path) -> (ChildGuard, SocketAddr) {
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
-            if !line.starts_with("server ready ") {
-                // Surface server logs in cargo's captured test output on failure.
-                eprintln!("[test server] {line}");
-            }
+            // Surface server logs in cargo's captured test output on failure.
+            eprintln!("[test server] {line}");
             let _ = tx.send(line);
         }
     });
@@ -1166,8 +1183,11 @@ fn start_test_server(dir: &Path) -> (ChildGuard, SocketAddr) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(remaining) {
             Ok(line) => {
-                if let Some(addr) = line.strip_prefix("server ready ") {
-                    break addr.trim().parse::<SocketAddr>().expect("server address");
+                if line.contains("server up and running")
+                    && let Some(value) = parse_console_fields(&line)
+                    && let Some(addr) = value.get("listen").and_then(|v| v.as_str())
+                {
+                    break addr.parse::<SocketAddr>().expect("server address");
                 }
             }
             Err(error) => panic!("test server did not become ready: {error}"),

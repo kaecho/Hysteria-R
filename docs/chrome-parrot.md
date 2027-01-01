@@ -26,6 +26,8 @@ quic:
   - 额外带一个 GREASE 传输参数（大保留 ID、随机长度 ≤15、ID 满足 `31*N+27`）；参数顺序随机。
 - 客户端源连接 ID 长度为 0，Initial 的 DCID 为 8 字节；包号从 1 开始（而非 0）；Initial 数据报填充到 1250 字节；CRYPTO 数据做 chaos 保护（PING/PADDING 打乱）；不合并多个 QUIC 包到一个数据报。
 - 不进行 QUIC fixed-bit greasing。
+- **接收窗口**：传输参数始终通告 Chrome 的初始窗口（`initial_max_data = 15728640`、`initial_max_stream_data_* = 6291456`）；本地有效接收窗口取 `max(配置的 maxStreamReceiveWindow/maxConnReceiveWindow, Chrome 初始值)`，应用读取后通过 `MAX_DATA`/`MAX_STREAM_DATA` 放大到配置上限（对齐 quic-go 的 `max(config, initial)` 自动调优上限）。流控更新阈值同时参考已通告的初始信用（`min(有效窗口/8, 初始信用/2)`），因此把 max 窗口配到 80/160 MB 这类远大于初始信用的值时也不会在对端耗尽初始额度前卡住。
+- **流重组 gap 上限**：quinn-proto 的流重组上限为 20,000 个不连续片段（对齐 quic-go `MaxStreamFrameSorterGaps`）；对平均分片过小的异常流量仍保留 1,024 的防 DoS 上限。高丢包/高 BDP 路径上不再因为 1,024 的旧上限误触发 `too many gaps in stream buffer` 断连。
 
 ### TLS ClientHello
 

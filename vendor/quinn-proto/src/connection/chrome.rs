@@ -370,6 +370,7 @@ pub(super) fn shapes_initial(space: SpaceId, chrome_parrot: bool, is_client: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::SeedableRng;
 
     #[test]
     fn varint_lengths() {

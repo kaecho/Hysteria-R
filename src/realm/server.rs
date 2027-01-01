@@ -26,6 +26,7 @@ use super::{
     conn::PunchPacketConn,
     engine::{PunchConfig, ServerPuncher},
     error::{ClientError, StunError},
+    log_duration,
     portmap::{PortMapConfig, PortMapGuard, PortMapper, merge_mapped_addr},
     realm_debug,
     settings::{RealmSettings, addr_strings, parse_addr_ports, server_settings},
@@ -92,6 +93,12 @@ impl std::fmt::Debug for RealmServerRuntime {
 /// once the QUIC endpoint is being driven.
 pub async fn prepare_server(cfg: &ServerConfig, addr: &Addr) -> Result<PreparedServer> {
     let settings = server_settings(&cfg.realm, addr)?;
+    crate::log_debug!(
+        "realm server mode detected",
+        "realm" => &addr.realm_id,
+        "realmServer" => &addr.host_port,
+        "scheme" => &addr.rendezvous_scheme
+    );
 
     let bound = BoundSocket::bind(settings.family, addr.local_port, &cfg.quic.sockopts)
         .with_context(|| {
@@ -100,10 +107,10 @@ pub async fn prepare_server(cfg: &ServerConfig, addr: &Addr) -> Result<PreparedS
                 addr.local_port, settings.family
             )
         })?;
-    realm_debug!(
-        "server socket bound local={:?} kind={:?}",
-        bound.local_addr(),
-        bound.kind()
+    crate::log_debug!(
+        "realm server UDP socket opened",
+        "realm" => &addr.realm_id,
+        "local" => bound.local_addr().map(|a| a.to_string()).unwrap_or_default()
     );
 
     let mut mapper: Option<Arc<PortMapper>> = None;
@@ -112,6 +119,12 @@ pub async fn prepare_server(cfg: &ServerConfig, addr: &Addr) -> Result<PreparedS
         let local_port = bound
             .local_port()
             .context("realm: local UDP port unavailable for port mapping")?;
+        crate::log_debug!(
+            "realm port mapping started",
+            "realm" => &addr.realm_id,
+            "port" => local_port
+        );
+        let started = std::time::Instant::now();
         match PortMapper::new(
             local_port,
             PortMapConfig {
@@ -123,18 +136,43 @@ pub async fn prepare_server(cfg: &ServerConfig, addr: &Addr) -> Result<PreparedS
         {
             Ok(m) => {
                 let m = Arc::new(m);
-                guard = Some(PortMapGuard::spawn(m.clone()));
+                guard = Some(PortMapGuard::spawn(m.clone(), addr.realm_id.clone()));
+                crate::log_debug!(
+                    "realm port mapping added",
+                    "realm" => &addr.realm_id,
+                    "gateway" => m.gateway_type(),
+                    "port" => local_port,
+                    "external" => m.external_addr().map(|a| a.to_string()).unwrap_or_default(),
+                    "duration" => log_duration(started.elapsed())
+                );
                 mapper = Some(m);
             }
             Err(err) => {
-                crate::log_warn!("realm port mapping failed; continuing without it: {err}");
+                crate::log_warn!(
+                    "realm port mapping failed; continuing without it",
+                    "realm" => &addr.realm_id,
+                    "error" => format!("{err}")
+                );
             }
         }
     }
 
+    crate::log_debug!(
+        "realm server STUN discovery started",
+        "realm" => &addr.realm_id,
+        "stunServers" => &settings.stun_servers
+    );
+    let stun_start = std::time::Instant::now();
     let discovered = stun::discover(&bound, settings.stun_config())
         .await
         .context("realm.stun discovery failed")?;
+    crate::log_debug!(
+        "realm server STUN discovery completed",
+        "realm" => &addr.realm_id,
+        "addresses" => addr_strings(&discovered),
+        "changed" => true,
+        "duration" => log_duration(stun_start.elapsed())
+    );
     let local_addrs =
         merge_mapped_addr(&discovered, mapper.as_ref().and_then(|m| m.external_addr()));
 
@@ -146,18 +184,32 @@ pub async fn prepare_server(cfg: &ServerConfig, addr: &Addr) -> Result<PreparedS
     let puncher = ServerPuncher::new(conn.clone(), events);
 
     let rclient = Client::from_addr(addr, settings.insecure).context("realm rendezvous client")?;
+    let published = addr_strings(&local_addrs);
+    crate::log_debug!(
+        "realm registration started",
+        "realm" => &addr.realm_id,
+        "addresses" => &published
+    );
+    let register_start = std::time::Instant::now();
     let register_resp = rclient
-        .register(&addr.realm_id, &addr_strings(&local_addrs))
+        .register(&addr.realm_id, &published)
         .await
         .context("realm.register failed")?;
     let initial_session = Session {
         id: register_resp.session_id,
         ttl: register_resp.ttl,
     };
-    realm_debug!(
-        "server registered session={:?} ttl={}",
-        initial_session.id,
-        initial_session.ttl
+    crate::log_debug!(
+        "realm registration completed",
+        "realm" => &addr.realm_id,
+        "ttl" => initial_session.ttl,
+        "duration" => log_duration(register_start.elapsed())
+    );
+    crate::log_info!(
+        "realm registered",
+        "realm" => &addr.realm_id,
+        "addresses" => &published,
+        "ttl" => initial_session.ttl
     );
 
     let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -215,11 +267,27 @@ impl RealmServerRuntime {
         }
         let session = self.current_session();
         if let Some(session) = session {
-            let _ = timeout(
+            crate::log_debug!("realm deregister started", "realm" => &self.realm_id);
+            match timeout(
                 DEREGISTER_TIMEOUT,
                 self.client.deregister(&self.realm_id, &session.id),
             )
-            .await;
+            .await
+            {
+                Ok(Ok(())) => {
+                    crate::log_info!("realm deregistered", "realm" => &self.realm_id)
+                }
+                Ok(Err(err)) => crate::log_debug!(
+                    "realm deregister failed",
+                    "realm" => &self.realm_id,
+                    "error" => format!("{err}")
+                ),
+                Err(_) => crate::log_debug!(
+                    "realm deregister failed",
+                    "realm" => &self.realm_id,
+                    "error" => "timed out"
+                ),
+            }
         }
         let guard = self.map_guard.lock().ok().and_then(|mut g| g.take());
         if let Some(guard) = guard {
@@ -275,7 +343,11 @@ impl RealmServerRuntime {
                 && let Err(err) = self.clone().run_session(sess).await
                 && !self.is_cancelled()
             {
-                crate::log_warn!("realm session lost: {err}");
+                crate::log_warn!(
+                    "realm session lost",
+                    "realm" => &self.realm_id,
+                    "error" => format!("{err}")
+                );
             }
             if self.is_cancelled() {
                 break;
@@ -323,24 +395,44 @@ impl RealmServerRuntime {
         let mut last_published = self.current_addrs();
         loop {
             if *cancel.borrow() {
+                crate::log_debug!("realm heartbeat loop stopped", "realm" => &self.realm_id);
                 return Err(cancelled_error());
             }
             tokio::select! {
-                _ = cancel.changed() => return Err(cancelled_error()),
+                _ = cancel.changed() => {
+                    crate::log_debug!("realm heartbeat loop stopped", "realm" => &self.realm_id);
+                    return Err(cancelled_error());
+                }
                 _ = tokio::time::sleep(interval) => {}
             }
             if *cancel.borrow() {
+                crate::log_debug!("realm heartbeat loop stopped", "realm" => &self.realm_id);
                 return Err(cancelled_error());
             }
+            crate::log_debug!("realm heartbeat started", "realm" => &self.realm_id);
+            let start = Instant::now();
             let current = self.current_addrs();
             let mut req = HeartbeatRequest::default();
             if current != last_published {
                 req.addresses = addr_strings(&current);
                 last_published = current;
+                crate::log_debug!(
+                    "realm addresses changed",
+                    "realm" => &self.realm_id,
+                    "addresses" => &req.addresses
+                );
             }
+            let addresses_updated = !req.addresses.is_empty();
             match self.client.heartbeat(&self.realm_id, &sess.id, req).await {
                 Ok(resp) => {
                     last_ok = Instant::now();
+                    crate::log_debug!(
+                        "realm heartbeat completed",
+                        "realm" => &self.realm_id,
+                        "ttl" => resp.ttl,
+                        "addressesUpdated" => addresses_updated,
+                        "duration" => log_duration(start.elapsed())
+                    );
                     if self.settings.heartbeat_interval.is_none() && resp.ttl > 0 {
                         let next = Duration::from_secs(resp.ttl as u64) / 2;
                         if !next.is_zero() {
@@ -352,6 +444,11 @@ impl RealmServerRuntime {
                     if err.is_session_invalid() {
                         return Err(err);
                     }
+                    crate::log_warn!(
+                        "realm heartbeat failed",
+                        "realm" => &self.realm_id,
+                        "error" => format!("{err}")
+                    );
                     if Instant::now().duration_since(last_ok) > session_ttl_duration(sess.ttl) {
                         return Err(err);
                     }
@@ -366,10 +463,15 @@ impl RealmServerRuntime {
         let mut last_ok = Instant::now();
         loop {
             if *cancel.borrow() {
+                crate::log_debug!("realm events loop stopped", "realm" => &self.realm_id);
                 return Err(cancelled_error());
             }
+            crate::log_debug!("realm events stream connecting", "realm" => &self.realm_id);
             let result = tokio::select! {
-                _ = cancel.changed() => return Err(cancelled_error()),
+                _ = cancel.changed() => {
+                    crate::log_debug!("realm events loop stopped", "realm" => &self.realm_id);
+                    return Err(cancelled_error());
+                }
                 res = self.client.events(&self.realm_id, &sess.id) => res,
             };
             let mut stream = match result {
@@ -378,9 +480,19 @@ impl RealmServerRuntime {
                     if err.is_session_invalid() {
                         return Err(err);
                     }
+                    crate::log_warn!(
+                        "realm events stream failed",
+                        "realm" => &self.realm_id,
+                        "error" => format!("{err}")
+                    );
                     if Instant::now().duration_since(last_ok) > session_ttl_duration(sess.ttl) {
                         return Err(err);
                     }
+                    crate::log_debug!(
+                        "realm events stream reconnect scheduled",
+                        "realm" => &self.realm_id,
+                        "backoff" => log_duration(backoff)
+                    );
                     if sleep_or_cancel(backoff, &mut cancel).await {
                         return Err(cancelled_error());
                     }
@@ -390,25 +502,38 @@ impl RealmServerRuntime {
             };
             last_ok = Instant::now();
             backoff = REGISTER_BACKOFF_MIN;
+            crate::log_debug!("realm events stream connected", "realm" => &self.realm_id);
             loop {
                 let next = tokio::select! {
-                    _ = cancel.changed() => return Err(cancelled_error()),
+                    _ = cancel.changed() => {
+                        crate::log_debug!("realm events loop stopped", "realm" => &self.realm_id);
+                        return Err(cancelled_error());
+                    }
                     ev = stream.next() => ev,
                 };
                 match next {
                     Ok(Some(ev)) => {
                         last_ok = Instant::now();
-                        realm_debug!(
-                            "server got punch event nonce={} addresses={:?}",
-                            ev.punch_metadata.nonce,
-                            ev.addresses
+                        crate::log_debug!(
+                            "realm punch event received",
+                            "realm" => &self.realm_id,
+                            "attempt" => ev.punch_metadata.short_attempt(),
+                            "addresses" => &ev.addresses
                         );
                         let this = self.clone();
                         tokio::spawn(async move {
                             this.respond(ev).await;
                         });
                     }
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => break,
+                    Err(err) => {
+                        crate::log_warn!(
+                            "realm events stream dropped",
+                            "realm" => &self.realm_id,
+                            "error" => format!("{err}")
+                        );
+                        break;
+                    }
                 }
             }
         }
@@ -419,7 +544,11 @@ impl RealmServerRuntime {
         let mut backoff = REGISTER_BACKOFF_MIN;
         while !*cancel.borrow() {
             if let Err(err) = self.refresh_addrs().await {
-                crate::log_warn!("realm STUN refresh before re-register failed: {err}");
+                crate::log_warn!(
+                    "realm STUN refresh before re-register failed",
+                    "realm" => &self.realm_id,
+                    "error" => format!("{err}")
+                );
             }
             match self.register().await {
                 Ok(sess) => {
@@ -428,10 +557,23 @@ impl RealmServerRuntime {
                 }
                 Err(err) => {
                     if err.is_register_fatal() {
-                        crate::log_error!("realm re-register rejected; giving up: {err}");
+                        crate::log_error!(
+                            "realm re-register rejected; giving up",
+                            "realm" => &self.realm_id,
+                            "error" => format!("{err}")
+                        );
                         return None;
                     }
-                    crate::log_warn!("realm re-register failed: {err}");
+                    crate::log_warn!(
+                        "realm re-register failed",
+                        "realm" => &self.realm_id,
+                        "error" => format!("{err}")
+                    );
+                    crate::log_debug!(
+                        "realm re-register scheduled",
+                        "realm" => &self.realm_id,
+                        "backoff" => log_duration(backoff)
+                    );
                     if sleep_or_cancel(backoff, &mut cancel).await {
                         return None;
                     }
@@ -444,26 +586,58 @@ impl RealmServerRuntime {
 
     async fn register(&self) -> Result<Session, ClientError> {
         let addrs = self.current_addrs();
-        let resp = self
-            .client
-            .register(&self.realm_id, &addr_strings(&addrs))
-            .await?;
-        Ok(Session {
+        let published = addr_strings(&addrs);
+        crate::log_debug!(
+            "realm registration started",
+            "realm" => &self.realm_id,
+            "addresses" => &published
+        );
+        let start = Instant::now();
+        let resp = self.client.register(&self.realm_id, &published).await?;
+        let session = Session {
             id: resp.session_id,
             ttl: resp.ttl,
-        })
+        };
+        crate::log_debug!(
+            "realm registration completed",
+            "realm" => &self.realm_id,
+            "ttl" => session.ttl,
+            "duration" => log_duration(start.elapsed())
+        );
+        crate::log_info!(
+            "realm registered",
+            "realm" => &self.realm_id,
+            "addresses" => &published,
+            "ttl" => session.ttl
+        );
+        Ok(session)
     }
 
     async fn refresh_addrs(&self) -> Result<Vec<SocketAddr>, StunError> {
+        crate::log_debug!(
+            "realm server STUN discovery started",
+            "realm" => &self.realm_id,
+            "stunServers" => &self.settings.stun_servers
+        );
+        let start = Instant::now();
         let raw = stun::discover_with_demux(&self.conn, self.settings.stun_config()).await?;
+        let mut changed = false;
         if let Ok(mut state) = self.state.lock() {
-            let changed = state.addrs.as_deref() != Some(raw.as_slice());
+            changed = state.addrs.as_deref() != Some(raw.as_slice());
             if changed {
                 state.addrs = Some(raw.clone());
             }
             state.addrs_at = Some(Instant::now());
         }
-        Ok(self.with_mapped_addr(raw))
+        let current = self.with_mapped_addr(raw);
+        crate::log_debug!(
+            "realm server STUN discovery completed",
+            "realm" => &self.realm_id,
+            "addresses" => addr_strings(&current),
+            "changed" => changed,
+            "duration" => log_duration(start.elapsed())
+        );
+        Ok(current)
     }
 
     async fn connect_addrs(&self) -> (Vec<SocketAddr>, Option<StunError>) {
@@ -484,21 +658,27 @@ impl RealmServerRuntime {
     }
 
     async fn respond(self: &Arc<Self>, ev: PunchEvent) {
+        let attempt = ev.punch_metadata.short_attempt();
         let peer_addrs = match parse_addr_ports(&ev.addresses) {
             Ok(addrs) => addrs,
             Err(err) => {
-                crate::log_warn!("realm: invalid punch addresses: {err}");
+                crate::log_warn!(
+                    "invalid realm punch addresses",
+                    "realm" => &self.realm_id,
+                    "attempt" => &attempt,
+                    "error" => err.to_string()
+                );
                 return;
             }
         };
         let (fresh_addrs, stun_err) = self.connect_addrs().await;
-        realm_debug!(
-            "server connect_addrs={:?} err={:?}",
-            fresh_addrs,
-            stun_err.as_ref().map(ToString::to_string)
-        );
         if let Some(err) = stun_err {
-            crate::log_warn!("realm connect STUN failed; using last-known addresses: {err}");
+            crate::log_warn!(
+                "realm connect STUN failed; using last-known addresses",
+                "realm" => &self.realm_id,
+                "attempt" => &attempt,
+                "error" => format!("{err}")
+            );
         }
         if let Some(sess) = self.current_session()
             && !fresh_addrs.is_empty()
@@ -513,10 +693,27 @@ impl RealmServerRuntime {
             .await
             {
                 Ok(Ok(())) => {}
-                Ok(Err(err)) => crate::log_warn!("realm connect-response post failed: {err}"),
-                Err(_) => crate::log_warn!("realm connect-response post timed out"),
+                Ok(Err(err)) => crate::log_warn!(
+                    "realm connect-response post failed",
+                    "realm" => &self.realm_id,
+                    "attempt" => &attempt,
+                    "error" => format!("{err}")
+                ),
+                Err(_) => crate::log_warn!(
+                    "realm connect-response post failed",
+                    "realm" => &self.realm_id,
+                    "attempt" => &attempt,
+                    "error" => "timed out"
+                ),
             }
         }
+        crate::log_debug!(
+            "realm punch response started",
+            "realm" => &self.realm_id,
+            "attempt" => &attempt,
+            "candidates" => &ev.addresses
+        );
+        let start = Instant::now();
         let result = self
             .puncher
             .respond(
@@ -532,12 +729,20 @@ impl RealmServerRuntime {
             )
             .await;
         match &result {
-            Ok(res) => realm_debug!(
-                "server punch done peer={} packet={:?}",
-                res.peer_addr,
-                res.packet.packet_type
+            Ok(res) => crate::log_debug!(
+                "realm punch completed",
+                "realm" => &self.realm_id,
+                "attempt" => &attempt,
+                "peer" => res.peer_addr,
+                "packet" => res.packet.packet_type.name(),
+                "duration" => log_duration(start.elapsed())
             ),
-            Err(err) if !self.is_cancelled() => crate::log_warn!("realm punch failed: {err}"),
+            Err(err) if !self.is_cancelled() => crate::log_warn!(
+                "realm punch failed",
+                "realm" => &self.realm_id,
+                "attempt" => &attempt,
+                "error" => format!("{err}")
+            ),
             Err(_) => {}
         }
     }

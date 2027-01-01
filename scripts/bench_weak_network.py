@@ -406,7 +406,7 @@ tls:
             stderr=subprocess.STDOUT,
         )
     try:
-        markers = ("server up and running",) if server_target == "official" else ("server ready",)
+        markers = ("server up and running",)
         wait_ready(proc, server_log, markers)
         # Let the server process settle before the first trial.
         time.sleep(0.3)

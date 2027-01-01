@@ -384,8 +384,7 @@ async fn run_interop_inner(
         &workspace.log("server"),
     )?;
     let server_ready: &[&str] = match spec.server {
-        Impl::Rust => &["server ready"],
-        Impl::Official => &["server up and running"],
+        Impl::Rust | Impl::Official => &["server up and running"],
     };
     let server_log = server
         .wait_log(server_ready, Duration::from_secs(12))
@@ -504,11 +503,13 @@ async fn run_interop_inner(
 
     match spec.client {
         Impl::Rust => {
-            let tcp_ready = format!("client ready {tcp_forward}");
-            let udp_ready = format!("client ready {udp_forward}");
             client
                 .wait_log(
-                    &[tcp_ready.as_str(), udp_ready.as_str()],
+                    &[
+                        "connected to server",
+                        "TCP forwarding listening",
+                        "UDP forwarding listening",
+                    ],
                     Duration::from_secs(15),
                 )
                 .await?;

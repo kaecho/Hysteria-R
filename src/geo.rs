@@ -1143,6 +1143,7 @@ fn ensure_auto_geosite(path: &Path, url: &str, interval: Duration) -> Result<Arc
     let download = download_and_check(path, url, "GeoSite", |tmp| GeoSiteDb::load(tmp).map(|_| ()));
     if let Err(err) = download {
         if path.exists() {
+            crate::log_warn!("failed to download database", "error" => &err);
             return Ok(Arc::new(GeoSiteDb::load(path)?));
         }
         return Err(err);
@@ -1157,8 +1158,12 @@ fn download_and_check(
     check: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     crate::log_info!(
-        "downloading {label} database from {url} to {}",
-        path.display()
+        "downloading database",
+        "filename" => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| label.to_owned()),
+        "url" => url
     );
     let bytes = block_on(download_bytes(url))?;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());

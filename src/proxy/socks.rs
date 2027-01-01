@@ -10,6 +10,7 @@ use tokio::{
 use super::{Client, HANDSHAKE, Proxy, domain, needs_auth, valid};
 
 pub(super) async fn handle(mut socket: TcpStream, client: &Client, cfg: &Proxy) -> Result<()> {
+    let peer = socket.peer_addr()?;
     let (command, (host, port)) = timeout(HANDSHAKE, async {
         auth(&mut socket, cfg).await?;
         let mut head = [0; 3];
@@ -30,16 +31,51 @@ pub(super) async fn handle(mut socket: TcpStream, client: &Client, cfg: &Proxy) 
     match command {
         1 if port != 0 => {
             let target = format!("{host}:{port}");
-            let Ok(mut tunnel) = client.tcp(&target).await else {
-                return reject(&mut socket, 5).await;
+            crate::log_debug!("SOCKS5 TCP request", "addr" => peer, "reqAddr" => &target);
+            let mut tunnel = match client.tcp(&target).await {
+                Ok(tunnel) => tunnel,
+                Err(error) => {
+                    crate::log_warn!(
+                        "SOCKS5 TCP error",
+                        "addr" => peer,
+                        "reqAddr" => &target,
+                        "error" => &error
+                    );
+                    return reject(&mut socket, 5).await;
+                }
             };
-            // The remote TCP socket's local address isn't available via Hysteria.
-            socket.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
-            io::copy_bidirectional(&mut socket, &mut tunnel).await?;
-            Ok(())
+            let result = async {
+                // The remote TCP socket's local address isn't available via Hysteria.
+                socket.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                io::copy_bidirectional(&mut socket, &mut tunnel).await?;
+                anyhow::Ok(())
+            }
+            .await;
+            match &result {
+                Ok(()) => {
+                    crate::log_debug!("SOCKS5 TCP closed", "addr" => peer, "reqAddr" => &target)
+                }
+                Err(error) => crate::log_warn!(
+                    "SOCKS5 TCP error",
+                    "addr" => peer,
+                    "reqAddr" => &target,
+                    "error" => error
+                ),
+            }
+            result
         }
         1 => reject(&mut socket, 1).await,
-        3 if !cfg.disable_udp => associate(socket, client, &host, port).await,
+        3 if !cfg.disable_udp => {
+            crate::log_debug!("SOCKS5 UDP request", "addr" => peer);
+            let result = associate(socket, client, &host, port).await;
+            match &result {
+                Ok(()) => crate::log_debug!("SOCKS5 UDP closed", "addr" => peer),
+                Err(error) => {
+                    crate::log_warn!("SOCKS5 UDP error", "addr" => peer, "error" => error)
+                }
+            }
+            result
+        }
         _ => reject(&mut socket, 7).await,
     }
 }

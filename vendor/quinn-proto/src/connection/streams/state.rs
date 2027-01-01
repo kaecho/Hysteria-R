@@ -112,6 +112,12 @@ pub struct StreamsState {
     pub(super) max_data: u64,
     /// The initial receive window
     receive_window: u64,
+    /// Initial connection-level receive window advertised to the peer
+    ///
+    /// Usually equal to `receive_window`, but ChromeParrot advertises Chrome's
+    /// smaller fixed initial window while allowing the effective window to grow
+    /// to `receive_window`.
+    pub(super) initial_receive_window: u64,
     /// Limit on incoming data, which is transmitted through `MAX_DATA` frames
     local_max_data: u64,
     /// The last value of `MAX_DATA` which had been queued for transmission in
@@ -129,6 +135,11 @@ pub struct StreamsState {
     pub(super) send_window: u64,
     /// Configured upper bound for how much unacked data the peer can send us per stream
     pub(super) stream_receive_window: u64,
+    /// Initial stream-level receive window advertised to the peer
+    ///
+    /// Usually equal to `stream_receive_window`; ChromeParrot advertises Chrome's
+    /// smaller fixed initial window while allowing growth to `stream_receive_window`.
+    pub(super) initial_stream_receive_window: u64,
 
     // Pertinent state from the TransportParameters supplied by the peer
     initial_max_stream_data_uni: VarInt,
@@ -174,6 +185,7 @@ impl StreamsState {
             connection_blocked: Vec::new(),
             max_data: 0,
             receive_window: receive_window.into(),
+            initial_receive_window: receive_window.into(),
             local_max_data: receive_window.into(),
             sent_max_data: receive_window,
             data_sent: 0,
@@ -181,6 +193,7 @@ impl StreamsState {
             buffered_data: 0,
             send_window,
             stream_receive_window: stream_receive_window.into(),
+            initial_stream_receive_window: stream_receive_window.into(),
             initial_max_stream_data_uni: 0u32.into(),
             initial_max_stream_data_bidi_local: 0u32.into(),
             initial_max_stream_data_bidi_remote: 0u32.into(),
@@ -529,7 +542,10 @@ impl StreamsState {
             }
             retransmits.get_or_create().max_stream_data.insert(id);
 
-            let (max, _) = rs.max_stream_data(self.stream_receive_window);
+            let (max, _) = rs.max_stream_data(
+                self.stream_receive_window,
+                self.initial_stream_receive_window,
+            );
             rs.record_sent_max_stream_data(max);
 
             trace!(stream = %id, max = max, "MAX_STREAM_DATA");
@@ -846,6 +862,28 @@ impl StreamsState {
             .min(self.send_window.saturating_sub(self.buffered_data))
     }
 
+    /// Effective local receive windows: `(connection, stream)`
+    #[cfg(test)]
+    pub(crate) fn receive_windows(&self) -> (u64, u64) {
+        (self.receive_window, self.stream_receive_window)
+    }
+
+    /// Override the initial receive windows advertised to the peer
+    ///
+    /// ChromeParrot pins Chrome's smaller initial windows in the transport
+    /// parameters while the effective windows may be larger. Flow-control
+    /// update thresholds must account for the advertised initial credit, or a
+    /// peer could exhaust it before the first MAX_DATA/MAX_STREAM_DATA update.
+    pub(crate) fn set_initial_receive_windows(
+        &mut self,
+        initial_receive_window: u64,
+        initial_stream_receive_window: u64,
+    ) {
+        self.initial_receive_window = initial_receive_window.min(self.receive_window);
+        self.initial_stream_receive_window =
+            initial_stream_receive_window.min(self.stream_receive_window);
+    }
+
     /// Yield stream events
     pub(crate) fn poll(&mut self) -> Option<StreamEvent> {
         if let Some(dir) = Dir::iter().find(|&i| mem::replace(&mut self.opened[i as usize], false))
@@ -991,9 +1029,14 @@ impl StreamsState {
         // to make it worthwhile sending a MAX_DATA frame.
         // We use a fraction of the configured connection receive window to make
         // the decision, to accommodate for connection using bigger windows requiring
-        // less updates.
+        // less updates. If the advertised initial window is smaller than the
+        // effective window (ChromeParrot), also update once half of the initial
+        // credit has been consumed so the peer cannot stall first.
+        let threshold = (self.receive_window / 8)
+            .min(self.initial_receive_window / 2)
+            .max(1);
         let diff = self.local_max_data - self.sent_max_data.into_inner();
-        ShouldTransmit(diff >= (self.receive_window / 8))
+        ShouldTransmit(diff >= threshold)
     }
 
     /// Update counters for removal of a stream
@@ -2151,6 +2194,22 @@ mod tests {
         let should_transmit = server.add_read_credits(credits);
         assert_eq!(server.receive_window_shrink_debt, 0);
         assert_eq!(server.local_max_data, expected_local_max_data);
+        assert!(should_transmit.should_transmit());
+    }
+
+    #[test]
+    fn chrome_initial_connection_credit_triggers_window_update() {
+        // Effective window 160 MiB with Chrome's 15,728,640-byte initial credit.
+        // Reading 8 MiB is below effective/8 (20 MiB) but above initial/2
+        // (~7.5 MiB), so a MAX_DATA update must be triggered before the peer
+        // exhausts its advertised initial credit.
+        let mut server = make(Side::Server);
+        server.receive_window = 160 * 1024 * 1024;
+        server.local_max_data = 160 * 1024 * 1024;
+        server.sent_max_data = (160u32 * 1024 * 1024).into();
+        server.set_initial_receive_windows(15_728_640, 6_291_456);
+
+        let should_transmit = server.add_read_credits(8 * 1024 * 1024);
         assert!(should_transmit.should_transmit());
     }
 

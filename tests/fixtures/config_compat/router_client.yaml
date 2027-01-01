@@ -1,0 +1,26 @@
+# Shape of the deployed client config on the router (192.168.2.2,
+# /opt/realm/googlerun/client.yaml). Secrets are placeholders. No sniff section:
+# client configs have no sniff option in official Hysteria.
+server: realm://public@realm.hy2.io/01234567-89ab-cdef-0123-456789abcdef
+auth: 01234567-89ab-cdef-0123-456789abcdef
+tls:
+  sni: helloworld.com
+  insecure: true
+realm:
+  stunServers:
+    - stun.miwifi.com:3478
+transport:
+  type: udp
+quic:
+  initStreamReceiveWindow: 15400000
+  initConnReceiveWindow: 38500000
+  maxConnReceiveWindow: 57750000
+  maxStreamReceiveWindow: 23100000
+  keepAlivePeriod: 60s
+bandwidth:
+  down: 220mbps
+  up: 44mbps
+fastOpen: true
+lazy: false
+socks5:
+  listen: 127.0.0.1:30910

@@ -15,5 +15,5 @@ http:
 transport:
   type: udp
   udp:
-    # 固定间隔，默认 30s；也可改用 minHopInterval + maxHopInterval（均须在 5s..3600s）
+    # 固定间隔，默认 30s；也可改用 minHopInterval + maxHopInterval（均须 >= 5s，0s 视为未设置）
     hopInterval: 10s

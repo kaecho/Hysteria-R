@@ -212,13 +212,12 @@ fn acl_translate_edge_cases_match_official_yaml() {
     // Syntax errors include the 1-based line number and exit non-zero.
     let out = translate("direct(all)\nboom()\n");
     assert!(!out.status.success());
-    // CI enables RUST_BACKTRACE, which appends a backtrace to anyhow errors;
-    // compare the error line itself.
-    assert_eq!(
-        stderr(&out).lines().next().unwrap_or_default(),
-        "Error: invalid syntax at line 2: boom()",
-        "{}",
-        stderr(&out)
+    // Top-level failures are emitted as a FATAL log record (upstream style).
+    let err = stderr(&out);
+    let first = err.lines().next().unwrap_or_default();
+    assert!(
+        first.contains("\x1b[31mFATAL\x1b[0m\tinvalid syntax at line 2: boom()"),
+        "{err}"
     );
 
     // A missing input file fails with the path in the error.

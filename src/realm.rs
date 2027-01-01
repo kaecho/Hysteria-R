@@ -59,12 +59,51 @@ pub use stun::{
     is_stun_message, parse_binding_response, split_stun_server,
 };
 
+/// Low-level realm tracing (`demux`, socket mapping). Only emitted when
+/// `HYSTERIA_REALM_DEBUG` is set; official-equivalent realm lifecycle events
+/// use regular `log_debug!` calls instead.
 macro_rules! realm_debug {
     ($($arg:tt)*) => {
-        $crate::log_debug!("[realm] {}", format_args!($($arg)*))
+        if $crate::realm::low_level_debug_enabled() {
+            $crate::log_debug!("[realm] {}", format_args!($($arg)*))
+        }
     };
 }
 pub(crate) use realm_debug;
+
+pub(crate) fn low_level_debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("HYSTERIA_REALM_DEBUG")
+            .is_some_and(|value| !value.is_empty() && value != "0")
+    })
+}
+
+/// Format a duration like Go's `time.Duration.String()` after rounding to
+/// milliseconds, matching upstream realm log fields (`duration`, `backoff`).
+pub(crate) fn log_duration(duration: std::time::Duration) -> String {
+    let millis = duration.as_millis();
+    if millis < 1000 {
+        return format!("{millis}ms");
+    }
+    let total_secs = millis / 1000;
+    let frac = millis % 1000;
+    let (hours, minutes, seconds) = (total_secs / 3600, (total_secs % 3600) / 60, total_secs % 60);
+    let mut out = String::new();
+    if hours > 0 {
+        out.push_str(&format!("{hours}h"));
+    }
+    if hours > 0 || minutes > 0 {
+        out.push_str(&format!("{minutes}m"));
+    }
+    if frac == 0 {
+        out.push_str(&format!("{seconds}s"));
+    } else {
+        let frac = format!("{frac:03}");
+        out.push_str(&format!("{seconds}.{}s", frac.trim_end_matches('0')));
+    }
+    out
+}
 
 /// True when `err` is a rendezvous status error indicating an invalid or
 /// expired session (HTTP 401/404).

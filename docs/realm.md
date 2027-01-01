@@ -125,7 +125,7 @@ Rendezvous 协议端点（均以 `Authorization: Bearer` 认证）：
 
 `examples/realm-*.yaml` 使用占位 rendezvous 地址、token 与 realmID；运行前请替换为真实值。`check` 只做配置校验，不联网。
 
-排障时可设置 `HYSTERIA_REALM_DEBUG=1` 输出 `[realm]` 调试日志（绑定地址、STUN、注册、connect、打洞、peer 地址等）。常见错误：
+排障时可设置 `HYSTERIA_REALM_DEBUG=1`（未显式指定日志级别时把默认级别提升为 debug）或 `--log-level debug`。Realm 事件与官方一致：`realm registered {"realm": ..., "addresses": [...], "ttl": ...}`、`realm deregistered`、`realm session lost`、`realm re-register failed`、`realm heartbeat failed`、`realm events stream failed`、`realm punch failed`、`realm port mapping ...` 等；客户端有 `realm client mode detected`、`realm client STUN discovery started/completed`、`realm client connect request started`、`realm client punch completed`、`realm client handing socket to QUIC`。底层 demux/socket 调试仍以 `[realm]` 前缀输出。常见错误：
 
 | 现象 | 可能原因 |
 | --- | --- |

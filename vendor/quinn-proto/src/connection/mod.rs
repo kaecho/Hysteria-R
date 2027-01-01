@@ -359,14 +359,26 @@ impl Connection {
             receiving_ecn: false,
             total_authed_packets: 0,
 
-            streams: StreamsState::new(
-                side,
-                config.max_concurrent_uni_streams,
-                config.max_concurrent_bidi_streams,
-                config.send_window,
-                config.receive_window,
-                config.stream_receive_window,
-            ),
+            streams: {
+                let mut streams = StreamsState::new(
+                    side,
+                    config.max_concurrent_uni_streams,
+                    config.max_concurrent_bidi_streams,
+                    config.send_window,
+                    config.receive_window,
+                    config.stream_receive_window,
+                );
+                if config.chrome_parrot && side.is_client() {
+                    // ChromeParrot advertises Chrome's fixed initial windows while
+                    // the effective windows may be larger; tell the flow controller
+                    // about the smaller advertised credit so updates are sent in time.
+                    streams.set_initial_receive_windows(
+                        crate::CHROME_INITIAL_MAX_DATA,
+                        crate::CHROME_INITIAL_MAX_STREAM_DATA,
+                    );
+                }
+                streams
+            },
             datagrams: DatagramState::default(),
             config,
             rem_cids: CidQueue::new(rem_cid),
@@ -3729,6 +3741,21 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn bytes_in_flight(&self) -> u64 {
         self.path.in_flight.bytes
+    }
+
+    /// Effective local receive windows: `(connection, stream)`
+    #[cfg(test)]
+    pub(crate) fn local_receive_windows(&self) -> (u64, u64) {
+        self.streams.receive_windows()
+    }
+
+    /// Initial receive windows advertised by the peer: `(connection, bidi stream)`
+    #[cfg(test)]
+    pub(crate) fn peer_initial_receive_windows(&self) -> (u64, u64) {
+        (
+            self.peer_params.initial_max_data.into(),
+            self.peer_params.initial_max_stream_data_bidi_remote.into(),
+        )
     }
 
     /// Number of bytes worth of non-ack-only packets that may be sent

@@ -297,7 +297,7 @@ impl fmt::Debug for PortMapGuard {
 
 impl PortMapGuard {
     /// Start the renewal loop (renewing every half lifetime).
-    pub fn spawn(mapper: Arc<PortMapper>) -> Self {
+    pub fn spawn(mapper: Arc<PortMapper>, realm_id: String) -> Self {
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(async move {
             let half = mapper.lifetime() / 2;
@@ -306,6 +306,7 @@ impl PortMapGuard {
             } else {
                 half
             };
+            let mut failing = false;
             loop {
                 tokio::select! {
                     _ = cancel_rx.changed() => break,
@@ -313,11 +314,49 @@ impl PortMapGuard {
                         if *cancel_rx.borrow() {
                             break;
                         }
-                        let _ = mapper.renew().await;
+                        match mapper.renew().await {
+                            Ok(changed) => {
+                                let external = mapper
+                                    .external_addr()
+                                    .map(|a| a.to_string())
+                                    .unwrap_or_default();
+                                if failing {
+                                    crate::log_info!(
+                                        "realm port mapping recovered",
+                                        "realm" => &realm_id,
+                                        "external" => &external
+                                    );
+                                    failing = false;
+                                }
+                                crate::log_debug!(
+                                    "realm port mapping renewed",
+                                    "realm" => &realm_id,
+                                    "external" => &external,
+                                    "changed" => changed
+                                );
+                            }
+                            Err(err) => {
+                                if !failing {
+                                    crate::log_warn!(
+                                        "realm port mapping renewal failed",
+                                        "realm" => &realm_id,
+                                        "error" => format!("{err}")
+                                    );
+                                    failing = true;
+                                }
+                            }
+                        }
                     }
                 }
             }
-            let _ = mapper.close().await;
+            match mapper.close().await {
+                Ok(()) => crate::log_debug!("realm port mapping removed", "realm" => &realm_id),
+                Err(err) => crate::log_debug!(
+                    "realm port mapping removal failed",
+                    "realm" => &realm_id,
+                    "error" => format!("{err}")
+                ),
+            }
         });
         Self {
             cancel: Some(cancel_tx),

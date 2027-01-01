@@ -1050,13 +1050,19 @@ async fn spawn_server_binary(config_path: &Path) -> Result<SpawnedServer> {
                 log.push_str(&line);
                 log.push('\n');
             }
-            if let Some(position) = line.find("server ready ")
+            if line.contains("server up and running")
                 && let Some(tx) = ready_tx.take()
             {
-                let addr = line[position + "server ready ".len()..]
-                    .trim()
-                    .parse::<SocketAddr>()
-                    .ok();
+                let addr = line
+                    .rsplit('\t')
+                    .next()
+                    .and_then(|fields| serde_json::from_str::<serde_json::Value>(fields).ok())
+                    .and_then(|value| {
+                        value
+                            .get("listen")
+                            .and_then(|listen| listen.as_str())
+                            .and_then(|listen| listen.parse::<SocketAddr>().ok())
+                    });
                 let _ = tx.send(addr);
             }
         }

@@ -30,6 +30,7 @@ to stderr and the temporary directory is kept for inspection unless
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import socket
@@ -94,12 +95,54 @@ def run_command(args: list[str], cwd: Path, timeout: float) -> subprocess.Comple
     return result
 
 
+def parse_log_record(line: str) -> tuple[str | None, dict]:
+    """Parse a console or JSON log line into (message, fields)."""
+    if line.startswith("{"):
+        try:
+            value = json.loads(line)
+            if isinstance(value, dict) and "msg" in value:
+                return value.get("msg"), value
+        except json.JSONDecodeError:
+            pass
+    parts = line.split("\t")
+    if len(parts) >= 3:
+        msg = parts[2]
+        fields: dict = {}
+        if len(parts) >= 4:
+            try:
+                parsed = json.loads(parts[3])
+                if isinstance(parsed, dict):
+                    fields = parsed
+            except json.JSONDecodeError:
+                pass
+        return msg, fields
+    return None, {}
+
+
+def server_ready_parser(line: str) -> str | None:
+    """Return the bound listen address from `server up and running`."""
+    msg, fields = parse_log_record(line)
+    if msg == "server up and running":
+        addr = fields.get("listen")
+        return str(addr) if addr else None
+    return None
+
+
+def client_listener_parser(line: str) -> str | None:
+    """Return the bound address of each forwarding listener record."""
+    msg, fields = parse_log_record(line)
+    if msg in ("TCP forwarding listening", "UDP forwarding listening"):
+        addr = fields.get("addr")
+        return str(addr) if addr else None
+    return None
+
+
 class ManagedProcess:
     """A child process whose output is drained and scanned for ready lines."""
 
-    def __init__(self, name: str, args: list[str], cwd: Path, ready_prefix: str, ready_count: int) -> None:
+    def __init__(self, name: str, args: list[str], cwd: Path, ready_parser, ready_count: int) -> None:
         self.name = name
-        self.ready_prefix = ready_prefix
+        self.ready_parser = ready_parser
         self.ready_count = ready_count
         self.ready: list[str] = []
         self._lines: list[str] = []
@@ -136,8 +179,9 @@ class ManagedProcess:
                     continue
                 with self._lock:
                     self._lines.append(line)
-                    if line.startswith(self.ready_prefix):
-                        self.ready.append(line[len(self.ready_prefix) :].strip())
+                    matched = self.ready_parser(line)
+                    if matched is not None:
+                        self.ready.append(matched.strip())
                         if len(self.ready) >= self.ready_count:
                             self._ready_event.set()
         except (OSError, ValueError):
@@ -366,7 +410,7 @@ def run_smoke(binary: Path, workdir: Path, expected_version: str | None, speedte
             "server",
             [str(binary), "--disable-update-check", "server", "-c", "server.yaml"],
             workdir,
-            "server ready ",
+            server_ready_parser,
             1,
         )
         server_addr = server.wait_ready(timeout=30)[0]
@@ -384,7 +428,7 @@ def run_smoke(binary: Path, workdir: Path, expected_version: str | None, speedte
             "client",
             [str(binary), "--disable-update-check", "client", "-c", "client.yaml"],
             workdir,
-            "client ready ",
+            client_listener_parser,
             2,
         )
         ready = client.wait_ready(timeout=30)

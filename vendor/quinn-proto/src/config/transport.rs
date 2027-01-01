@@ -8,7 +8,8 @@ use qlog::streamer::QlogStreamer;
 #[cfg(feature = "qlog")]
 use crate::QlogStream;
 use crate::{
-    congestion, connection::qlog::QlogSink, Duration, VarInt, VarIntBoundsExceeded, INITIAL_MTU,
+    CHROME_INITIAL_MAX_DATA, CHROME_INITIAL_MAX_STREAM_DATA, congestion,
+    connection::qlog::QlogSink, Duration, VarInt, VarIntBoundsExceeded, INITIAL_MTU,
     MAX_UDP_PAYLOAD,
 };
 
@@ -283,10 +284,16 @@ impl TransportConfig {
     /// frame limit, 1250-byte Initial datagrams, packet numbering starting at 1,
     /// a Chrome-shaped transport parameter set and CRYPTO-frame chaos protection.
     ///
-    /// It overrides `max_idle_timeout`, `max_concurrent_bidi_streams`,
-    /// `max_concurrent_uni_streams`, `stream_receive_window`, `receive_window`,
-    /// `datagram_receive_buffer_size`, `initial_mtu` and `min_mtu`. Other options
-    /// (keep-alive, MTU discovery, congestion control) are left as configured.
+    /// It pins `max_idle_timeout`, `max_concurrent_bidi_streams`,
+    /// `max_concurrent_uni_streams`, `datagram_receive_buffer_size`,
+    /// `initial_mtu` and `min_mtu`, and advertises Chrome's initial stream and
+    /// connection receive windows (6,291,456 and 15,728,640 bytes) in the
+    /// transport parameters. The *effective* receive windows keep any larger
+    /// configured values, so `MAX_DATA` and `MAX_STREAM_DATA` frames can grow
+    /// them to the configured maxima as the application reads. This mirrors
+    /// quic-go's `max(config, initial)` auto-tuning ceiling while preserving
+    /// Chrome's exact initial transport parameters. Other options (keep-alive,
+    /// MTU discovery, congestion control) are left as configured.
     ///
     /// Only meaningful on client connections; servers ignore it. Pair it with a
     /// zero-length [`ConnectionIdGenerator`](crate::ConnectionIdGenerator) on the
@@ -296,8 +303,19 @@ impl TransportConfig {
         self.max_idle_timeout = Some(VarInt(30_000));
         self.max_concurrent_bidi_streams = 100u32.into();
         self.max_concurrent_uni_streams = 103u32.into();
-        self.stream_receive_window = 6_291_456u32.into();
-        self.receive_window = 15_728_640u32.into();
+        // The transport parameters still advertise Chrome's fixed initial
+        // windows (see `TransportParameters::new`). Keep configured maxima
+        // above those values so window updates can grow the effective window,
+        // like quic-go's max(config, initial) ceiling. Flow-control updates
+        // account for the smaller advertised initial credit (see
+        // `StreamsState::set_initial_receive_windows`), so large maxima cannot
+        // stall the peer before its first MAX_DATA/MAX_STREAM_DATA.
+        self.stream_receive_window = self
+            .stream_receive_window
+            .max(VarInt::from_u64(CHROME_INITIAL_MAX_STREAM_DATA).expect("fits in VarInt"));
+        self.receive_window = self
+            .receive_window
+            .max(VarInt::from_u64(CHROME_INITIAL_MAX_DATA).expect("fits in VarInt"));
         self.datagram_receive_buffer_size = Some(65_536);
         self.initial_mtu = 1250;
         self.min_mtu = 1250;

@@ -74,13 +74,12 @@ Linux 实现使用独立的策略路由表，**不修改宿主的主路由表或
 - **ICMP**：本地回复 ICMPv4/ICMPv6 echo request（ping 通 TUN 虚拟地址/目标地址），不做 ICMP 转发或其它 ICMP 类型处理。
 - **UDP 大小**：Hysteria 数据报上限为 4096 字节（含目标地址与协议头），超过上限的 UDP 数据报被丢弃；需要传大 UDP 包时把 TUN MTU 调到约 4000 以下。
 - **分片**：用户态协议栈不重组 IP 分片；请保持 UDP 数据报不超过 TUN MTU（MTU 1500 时 IPv4 约 1472 字节、IPv6 约 1452 字节），避免内核分片。
-- **调试**：设置 `HYSTERIA_TUN_DEBUG` 后，每个 TCP/UDP 请求与正常关闭事件以 debug 日志输出；错误始终输出到 stderr。库调用方可通过 `TunServer::with_logger` 注入自定义 `TunEventLogger`。
+- **调试**：`--log-level debug`（或未显式指定级别时设置 `HYSTERIA_TUN_DEBUG=1` 提升默认级别）会输出每个 TCP/UDP 请求与正常关闭事件（`TUN TCP request`、`TUN TCP closed`、`TUN UDP request`、`TUN UDP closed`，字段 `addr`/`reqAddr`）；错误以 warn 输出（`TUN TCP error`、`TUN UDP error`，含 `error` 字段）。库调用方可通过 `TunServer::with_logger` 注入自定义 `TunEventLogger`。
 
-启动成功后会打印：
+启动成功后会打印（官方 zap 兼容日志格式）：
 
 ```text
-TUN listening on hytun0
-client ready tun:hytun0
+2027-01-01T04:35:10+01:00	INFO	TUN listening	{"interface": "hytun0"}
 ```
 
 `tun` 单独配置即视为有效监听器，`client` 可以只启用 TUN 而不配置 SOCKS5/HTTP/转发/透明代理。

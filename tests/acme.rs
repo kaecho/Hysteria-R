@@ -524,7 +524,7 @@ async fn bind_fails_clearly_when_ca_is_unreachable() -> Result<()> {
     let cache = dir.path().join("cache");
     let mut acme = base_acme(&cache);
     // Nothing listens on this port; initial issuance must fail clearly instead
-    // of reporting the server ready without a certificate.
+    // of reporting the server up and running without a certificate.
     acme.ca = format!("https://127.0.0.1:{}/dir", free_port());
     acme.http.alt_port = Some(free_port());
     let started = tokio::time::Instant::now();
@@ -1230,11 +1230,14 @@ acme:
         while let Some(line) = lines.next_line().await? {
             log.push_str(&line);
             log.push('\n');
-            if let Some(position) = line.find("server ready ") {
-                ready_addr = line[position + "server ready ".len()..]
-                    .trim()
-                    .parse::<SocketAddr>()
-                    .ok();
+            if line.contains("server up and running")
+                && let Some(fields) = line.rsplit('\t').next()
+                && let Ok(value) = serde_json::from_str::<serde_json::Value>(fields)
+            {
+                ready_addr = value
+                    .get("listen")
+                    .and_then(|listen| listen.as_str())
+                    .and_then(|listen| listen.parse::<SocketAddr>().ok());
                 break;
             }
         }
@@ -1247,7 +1250,7 @@ acme:
             pebble.log_tail()
         ),
     }
-    let addr = ready_addr.with_context(|| format!("no ready address in server output:\n{log}"))?;
+    let addr = ready_addr.with_context(|| format!("no listen address in server output:\n{log}"))?;
     // Keep draining stderr so later log writes cannot fail with EPIPE.
     let drain = tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     assert!(
@@ -1262,7 +1265,7 @@ acme:
     let root = pebble.root_cert();
     let client = Client::new(client_config(addr, "127.0.0.1", &root))
         .await
-        .context("client could not connect immediately after `server ready`")?;
+        .context("client could not connect immediately after `server up and running`")?;
     let _ = client.rtt().await?;
     drop(client);
     let _ = child.kill().await;

@@ -2252,13 +2252,12 @@ pub(crate) async fn wait_for_propagation(
         "acme.dns: no resolvers available for propagation checks; set acme.dns.config.resolvers"
     );
     crate::log_info!(
-        "acme: waiting for DNS TXT propagation of {} record(s) via {}",
-        sets.len(),
-        resolvers
+        "acme: waiting for DNS TXT propagation",
+        "records" => sets.len(),
+        "resolvers" => resolvers
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
-            .join(", ")
     );
     let deadline = Instant::now() + options.propagation_timeout;
     loop {
@@ -2270,11 +2269,8 @@ pub(crate) async fn wait_for_propagation(
         }
         if failures.is_empty() {
             crate::log_info!(
-                "acme: DNS propagation confirmed for {}",
-                sets.iter()
-                    .map(|set| set.fqdn.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "acme: DNS propagation confirmed",
+                "records" => sets.iter().map(|set| set.fqdn.clone()).collect::<Vec<_>>()
             );
             return Ok(());
         }

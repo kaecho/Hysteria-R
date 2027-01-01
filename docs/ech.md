@@ -75,7 +75,7 @@ acl:
 - 服务端启动时读取 `ech.keyPath`（`ECH KEYS` 块），把其中**所有**密钥作为可接受密钥，并全部作为 retry config 发送；启动日志会打印客户端可用的 config list：
 
   ```text
-  ECH enabled, set the following config list on clients (tls.ech): AEX+...
+  2027-01-01T04:35:10+01:00	INFO	ECH enabled, set the following config list on clients (tls.ech)	{"configList": "AEX+..."}
   ```
 
 - `check --server` 会加载并校验 ECH 密钥文件（PEM、条目、X25519 公钥/私钥匹配、ECHConfig 结构），不绑定端口。

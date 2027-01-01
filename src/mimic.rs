@@ -141,7 +141,11 @@ pub async fn start(cfg: &Mimic, role: Role, addrs: &[SocketAddr]) -> Result<Opti
                 filter_addrs(&filters).join(", ")
             );
         }
-        crate::log_info!("mimic: using the instance already running on {iface} (pid {pid})");
+        crate::log_info!(
+            "using the mimic already running on this interface",
+            "interface" => &iface,
+            "pid" => pid
+        );
         return Ok(Some(Instance {
             state: Arc::new(Mutex::new(State {
                 child: None,
@@ -171,7 +175,7 @@ pub async fn start(cfg: &Mimic, role: Role, addrs: &[SocketAddr]) -> Result<Opti
             while let Ok(Some(line)) = lines.next_line().await {
                 let line = strip_ansi(&line);
                 if !line.trim().is_empty() {
-                    crate::log_info!("mimic: {}", line.trim());
+                    crate::log_info!("mimic", "output" => line.trim());
                 }
             }
         });
@@ -201,7 +205,7 @@ pub async fn start(cfg: &Mimic, role: Role, addrs: &[SocketAddr]) -> Result<Opti
                             }
                             Ok(None) => None,
                             Err(e) => {
-                                crate::log_warn!("mimic: waiting for process failed: {e}");
+                                crate::log_warn!("mimic wait failed", "error" => e);
                                 None
                             }
                         },
@@ -210,7 +214,10 @@ pub async fn start(cfg: &Mimic, role: Role, addrs: &[SocketAddr]) -> Result<Opti
                 };
                 if let Some(status) = exited {
                     if !stopped.load(Ordering::SeqCst) {
-                        crate::log_warn!("mimic: exited unexpectedly: {status}");
+                        crate::log_error!(
+                            "mimic stopped",
+                            "error" => format!("mimic exited unexpectedly: {status}")
+                        );
                     }
                     return;
                 }
@@ -233,8 +240,9 @@ pub async fn start(cfg: &Mimic, role: Role, addrs: &[SocketAddr]) -> Result<Opti
     }
 
     crate::log_info!(
-        "mimic: started on {iface} (pid {pid}, filters: {})",
-        filters.join("; ")
+        "mimic started",
+        "interface" => &iface,
+        "filters" => &filters
     );
     Ok(Some(Instance {
         state,

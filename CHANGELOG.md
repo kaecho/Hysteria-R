@@ -2,6 +2,31 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。完整功能对照、限制与实测记录见[兼容性记录](docs/compatibility.md)。
 
+## [Unreleased]
+
+## [0.4.1] - 2027-01-01
+
+本版本为兼容性与稳定性修复版本，在 v0.4.0 基础上修复与官方 Hysteria v2.14.1 的配置兼容、日志格式、ChromeParrot 接收窗口、流重组 gap 上限与 Realm 客户端日志地址问题；兼容性基准仍为官方 [app/v2.14.1](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.1)。
+
+### 修复
+
+- **配置兼容官方 v2.14.1**：`sniff` 开关保持官方字段 `sniff.enable`（不是 `enabled`；`mimic.enabled`、`realm.portMapping.enabled` 仍为 `enabled`）；严格解析现在对未知字段给出字段路径与相近字段提示（如 `sniff.enabled` → `did you mean sniff.enable?`），且不回显配置值。补齐官方类型选择器大小写不敏感与别名（`auth.type` 的 `cmd`/`https`、`obfs.type` 空→`plain`、`congestion`/`sniGuard` 等）、`0`/YAML `null` 按上游默认值处理、`hopInterval` 仅要求 ≥5s、`sniff.timeout` 1ms–24h、URI `obfs=plain` 无需 `obfs-password` 等差异。新增 `tests/config_compat.rs`（12 项）与官方全字段夹具，字段对照见 [docs/compatibility.md](docs/compatibility.md#官方-v2141-配置字段兼容矩阵)。
+- **日志对齐官方 Hysteria（zap）**：`console` 为 `RFC3339 本地时间<TAB>彩色大写级别<TAB>消息<TAB>带空格 JSON 字段`，`json` 为紧凑 JSON（`level`、epoch 毫秒浮点 `time`、`msg`、字段）；新增 `FATAL` 与顶层错误日志；补齐 `client mode`、`connected to server`、监听器、`server mode`、`server up and running`、`realm registered`、`client connected`/`client disconnected`、TCP/UDP/代理/Realm 事件等官方消息与字段；移除旧裸 `server ready`/`client ready`/`TUN listening on` 行，测试与脚本改为解析结构化字段。详见 [docs/compatibility.md](docs/compatibility.md)。
+- **ChromeParrot 接收窗口**：传输参数仍通告 Chrome 固定初始窗口（6,291,456 / 15,728,640 字节），本地有效窗口改为 `max(配置 max, Chrome 初始值)`，并按读取进度通过 `MAX_DATA`/`MAX_STREAM_DATA` 放大（对齐 quic-go 的 `max(config, initial)` 自动调优上限）；流控更新阈值同时考虑已通告初始信用，避免大窗口配置下对端先耗尽初始额度而卡住。
+- **流重组 gap 上限**：quinn-proto 流重组上限从 1,024 提升到 20,000（对齐 quic-go `MaxStreamFrameSorterGaps`），同时保留小分片洪泛的 1,024 防护；修复高丢包/高 BDP 路径（如 Realm + 高延迟链路）上 Hysteria-R 客户端因 `too many gaps in stream buffer` 主动断连、反复重连导致下载崩溃的问题。仅当真实 gap 数超过上限时才关闭连接。
+- **Realm 客户端日志地址**：`connected to server` 对双栈 Realm socket 的 IPv4 对端输出 `1.2.3.4:port`（不再显示 `[::ffff:1.2.3.4]:port`），与官方一致。
+
+### 变更
+
+- `Cargo.toml`/`Cargo.lock` 版本升至 `0.4.1`；无新增依赖。
+- 日志格式改为与官方 Hysteria（zap）一致，并移除旧的裸 `server ready`/`client ready`/`TUN listening on` 行；依赖这些旧行的脚本需改为读取结构化字段（`server up and running` 的 `listen`、各监听器的 `addr`/`interface` 等，见 [README](README.md) 与 [docs/compatibility.md](docs/compatibility.md)）。
+
+### 测试与验证
+
+- `cargo test --release --locked` 全量 **549 passed + 37 ignored**（0 failed；本机未设置 `HYSTERIA_OFFICIAL`/`PEBBLE_BIN`，官方互通与 Pebble 用例按预期跳过）：库单元测试 329 + 1 ignored、新增 `tests/config_compat.rs` 12、`tests/chrome_parrot.rs` 5 + 4 ignored、`loopback` 15、`commands` 13、`outbound` 16、`realm` 10 + 3 ignored、`sniff` 8、`transparent` 16 + 1 helper、`tun` 6 + 1 helper 等全部通过。
+- `cargo build --release --locked --bin hysteria-r`、`cargo fmt --check`、`scripts/test_release_tooling.py` 通过；`vendor/quinn-proto` 327 tests 通过（31 个 assembler 用例，含 20,000 gap 上限/小分片防护/连续分片合并）。
+- 真实链路与日志/配置核对、官方 v2.14.1 对照数据见 [docs/compatibility.md](docs/compatibility.md)。
+
 ## [0.4.0] - 2027-01-01
 
 本版本在 v0.3.0 之上补齐 TUN、Realms、服务端 ECH、Mimic、ChromeParrot、BBR 三档与 Brutal 调优、表达式 ACL/出站/DNS/嗅探、masquerade 反向代理、SNI Guard/证书热更新、socket 选项、ACME DNS-01/ZeroSSL/EAB、服务端端口段与自动防火墙、TProxy 自动防火墙/UDP 双栈，以及更完整的 CLI、跨平台 CI 与发布工程。兼容性基准仍为官方 Hysteria [app/v2.14.1](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.1)。

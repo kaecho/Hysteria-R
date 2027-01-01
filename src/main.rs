@@ -530,7 +530,33 @@ fn update_api_url() -> String {
     env_nonempty("HYSTERIA_R_UPDATE_URL").unwrap_or_else(|| DEFAULT_UPDATE_API_URL.to_owned())
 }
 
+const RELEASES_URL: &str = "https://github.com/kaecho/Hysteria-R/releases/latest";
+
+fn log_update_check_start(verbose: bool) {
+    let version = env!("CARGO_PKG_VERSION");
+    let platform = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    if verbose {
+        hysteria_r::log_info!(
+            "checking for updates",
+            "version" => version,
+            "platform" => platform,
+            "arch" => arch,
+            "channel" => "release"
+        );
+    } else {
+        hysteria_r::log_debug!(
+            "checking for updates",
+            "version" => version,
+            "platform" => platform,
+            "arch" => arch,
+            "channel" => "release"
+        );
+    }
+}
+
 async fn check_update(verbose: bool) -> Result<()> {
+    log_update_check_start(verbose);
     let url = update_api_url();
     let client = reqwest::Client::builder()
         .user_agent(format!("hysteria-r/{}", env!("CARGO_PKG_VERSION")))
@@ -550,11 +576,18 @@ async fn check_update(verbose: bool) -> Result<()> {
     let current = env!("CARGO_PKG_VERSION");
     let has_update = !latest.is_empty() && version_cmp(latest, current) == Ordering::Greater;
     if has_update {
-        println!(
-            "update available: {latest} (current {current}) https://github.com/kaecho/Hysteria-R/releases/latest"
+        hysteria_r::log_info!(
+            "update available",
+            "version" => latest,
+            "url" => RELEASES_URL,
+            "urgent" => false
         );
+        println!("update available: {latest} (current {current}) {RELEASES_URL}");
     } else if verbose {
+        hysteria_r::log_info!("no update available");
         println!("no update available (current {current})");
+    } else {
+        hysteria_r::log_debug!("no update available");
     }
     Ok(())
 }
@@ -564,7 +597,7 @@ fn spawn_update_check() {
         tokio::time::sleep(Duration::from_secs(10)).await;
         loop {
             if let Err(e) = check_update(false).await {
-                hysteria_r::log_warn!("update check failed: {e:#}");
+                hysteria_r::log_debug!("failed to check for updates", "error" => &e);
             }
             tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
         }
@@ -634,8 +667,9 @@ async fn execute(cli: Cli) -> Result<()> {
             .unwrap_or(false);
     match command.unwrap_or_else(|| Command::Client(ClientArgs::default())) {
         Command::Client(args) => {
+            hysteria_r::log_info!("client mode");
             let qr = args.qr;
-            let cfg = client_config(path, args)?;
+            let cfg = client_config(path, args).context("failed to load client config")?;
             ensure!(
                 cfg.socks5.is_some()
                     || cfg.http.is_some()
@@ -649,23 +683,32 @@ async fn execute(cli: Cli) -> Result<()> {
             );
             if qr {
                 hysteria_r::log_warn!(
-                    "--qr is deprecated; use `share --qr` to print the share URI"
+                    "--qr flag is deprecated and will be removed in future release, please use `share` subcommand to generate share URI and QR code"
                 );
                 let uri = cfg.share_uri()?;
-                hysteria_r::log_info!("use this URI to share your server: {uri}");
+                hysteria_r::log_info!("use this URI to share your server", "uri" => &uri);
                 print_qr(&uri)?;
             }
             if !disable_update {
                 spawn_update_check();
             }
-            Client::new(cfg).await?.run().await?;
+            Client::new(cfg)
+                .await
+                .context("failed to initialize client")?
+                .run()
+                .await
+                .context("failed to run client")?;
         }
         Command::Server(args) => {
+            hysteria_r::log_info!("server mode");
             if !disable_update {
                 spawn_update_check();
             }
-            let server = Server::bind(server_config(path, args)?).await?;
-            server.run().await?;
+            let cfg = server_config(path, args).context("failed to load server config")?;
+            let server = Server::bind(cfg)
+                .await
+                .context("failed to initialize server")?;
+            server.run().await.context("failed to serve")?;
         }
         Command::Cert {
             host,
@@ -681,33 +724,49 @@ async fn execute(cli: Cli) -> Result<()> {
                 Path::new(&key),
                 &valid_for,
                 overwrite,
-            )?;
+            )
+            .context("failed to generate certificate")?;
         }
         Command::Check { server } => {
             if server {
-                Server::validate(&config::load(&profile(path))?)?;
+                Server::validate(
+                    &config::load(&profile(path)).context("failed to load server config")?,
+                )?;
             } else {
-                let mut cfg: ClientConfig = config::load(&profile(path))?;
+                let mut cfg: ClientConfig =
+                    config::load(&profile(path)).context("failed to load client config")?;
                 cfg.lazy = true;
-                Client::new(cfg).await?;
+                Client::new(cfg)
+                    .await
+                    .context("failed to initialize client")?;
             }
             println!("configuration valid");
         }
         Command::Ping { address } => {
-            let client = Client::new(config::load(&profile(path))?).await?;
+            hysteria_r::log_info!("ping mode");
+            let cfg = config::load(&profile(path)).context("failed to load client config")?;
+            let client = Client::new(cfg)
+                .await
+                .context("failed to initialize client")?;
             if let Some(address) = address {
+                hysteria_r::log_info!("connecting", "addr" => &address);
                 let started = Instant::now();
-                let _tunnel = client.tcp(&address).await?;
-                println!(
-                    "TCP connect {:.2} ms",
-                    started.elapsed().as_secs_f64() * 1000.
+                let _tunnel = client.tcp(&address).await.context("failed to connect")?;
+                let elapsed = started.elapsed();
+                hysteria_r::log_info!(
+                    "connected",
+                    "time" => format!("{:.3?}", elapsed)
                 );
+                println!("TCP connect {:.2} ms", elapsed.as_secs_f64() * 1000.);
             } else {
-                println!("RTT {:.2} ms", client.rtt().await?.as_secs_f64() * 1000.);
+                let rtt = client.rtt().await.context("failed to connect")?;
+                println!("RTT {:.2} ms", rtt.as_secs_f64() * 1000.);
             }
         }
         Command::Share { notext, qr } => {
-            let uri = config::load::<ClientConfig>(&profile(path))?.share_uri()?;
+            let uri = config::load::<ClientConfig>(&profile(path))
+                .context("failed to load client config")?
+                .share_uri()?;
             if !notext {
                 println!("{uri}");
             }
@@ -722,12 +781,16 @@ async fn execute(cli: Cli) -> Result<()> {
             skip_upload,
             use_bytes,
         } => {
+            hysteria_r::log_info!("speed test mode");
             ensure!(!(skip_upload && skip_download), "both directions disabled");
             let duration = humantime::parse_duration(&duration).context("invalid --duration")?;
             ensure!(!duration.is_zero(), "--duration must be positive");
             let size_based = data_size.unwrap_or(0) > 0;
             let bytes = data_size.unwrap_or(0);
-            let client = Client::new(config::load(&profile(path))?).await?;
+            let cfg = config::load(&profile(path)).context("failed to load client config")?;
+            let client = Client::new(cfg)
+                .await
+                .context("failed to initialize client")?;
             for (name, upload, skip) in [
                 ("download", false, skip_download),
                 ("upload", true, skip_upload),
@@ -735,19 +798,34 @@ async fn execute(cli: Cli) -> Result<()> {
                 if skip {
                     continue;
                 }
+                hysteria_r::log_info!("performing {name} test");
                 let (transferred, elapsed) = if size_based {
-                    let elapsed = client.speed_test(upload, bytes).await?;
+                    let elapsed = client
+                        .speed_test(upload, bytes)
+                        .await
+                        .with_context(|| format!("{name} test failed"))?;
                     (u64::from(bytes), elapsed)
                 } else {
-                    client.speed_test_duration(upload, duration).await?
+                    client
+                        .speed_test_duration(upload, duration)
+                        .await
+                        .with_context(|| format!("{name} test failed"))?
                 };
+                let speed = format_speed(transferred, elapsed, use_bytes);
+                hysteria_r::log_info!(
+                    format!("{name} complete"),
+                    "bytes" => transferred,
+                    "speed" => &speed
+                );
                 let rate = transferred as f64 / elapsed.as_secs_f64().max(1e-9) / 1e6;
                 if use_bytes {
                     println!("{name} {rate:.2} MB/s");
                 } else {
                     println!("{name} {:.2} Mbps", rate * 8.);
                 }
+                hysteria_r::log_info!("{name} test complete");
             }
+            hysteria_r::log_info!("speed test complete");
         }
         Command::Ech {
             public_name,
@@ -829,20 +907,63 @@ async fn execute(cli: Cli) -> Result<()> {
                 print!("{}", report.render());
             }
         },
-        Command::CheckUpdate => check_update(true).await?,
+        Command::CheckUpdate => check_update(true)
+            .await
+            .context("failed to check for updates")?,
         Command::Version => println!("hysteria-r {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
 }
 
+fn format_speed(bytes: u64, duration: Duration, use_bytes: bool) -> String {
+    let speed = bytes as f64 / duration.as_secs_f64().max(1e-9);
+    let (value, unit) = if use_bytes {
+        if speed >= 1e9 {
+            (speed / 1e9, "GB/s")
+        } else if speed >= 1e6 {
+            (speed / 1e6, "MB/s")
+        } else if speed >= 1e3 {
+            (speed / 1e3, "KB/s")
+        } else {
+            (speed, "B/s")
+        }
+    } else {
+        let bits = speed * 8.;
+        if bits >= 1e9 {
+            (bits / 1e9, "Gbps")
+        } else if bits >= 1e6 {
+            (bits / 1e6, "Mbps")
+        } else if bits >= 1e3 {
+            (bits / 1e3, "Kbps")
+        } else {
+            (bits, "bps")
+        }
+    };
+    format!("{value:.2} {unit}")
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
     let args: Vec<String> = env::args().collect();
     let mut cli = Cli::parse();
     resolve_logging(&mut cli, &args);
-    tokio::select! {
+    let result = tokio::select! {
         result=execute(cli)=>result,
-        _=shutdown_signal()=>Ok(()),
+        _=shutdown_signal()=>{
+            hysteria_r::log_info!("received signal, shutting down gracefully");
+            Ok(())
+        }
+    };
+    if let Err(err) = result {
+        let mut chain = err.chain();
+        let top = chain.next().map(ToString::to_string).unwrap_or_default();
+        let causes: Vec<String> = chain.map(ToString::to_string).collect();
+        if causes.is_empty() {
+            hysteria_r::log_fatal!("{}", top);
+        } else {
+            hysteria_r::log_fatal!(top, "error" => causes.join(": "));
+        }
+        std::process::exit(1);
     }
 }
 

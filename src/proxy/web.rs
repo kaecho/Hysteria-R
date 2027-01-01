@@ -1,4 +1,8 @@
-use std::{convert::Infallible, net::Ipv6Addr, time::Duration};
+use std::{
+    convert::Infallible,
+    net::{Ipv6Addr, SocketAddr},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -39,11 +43,15 @@ enum Pending {
         upgrade: OnUpgrade,
         remote: Tunnel,
         h2: bool,
+        addr: SocketAddr,
+        req_addr: String,
     },
     Upgrade {
         client: OnUpgrade,
         origin: OnUpgrade,
         h2: bool,
+        addr: SocketAddr,
+        req_url: String,
     },
 }
 
@@ -60,6 +68,7 @@ impl Pending {
 /// protocol from the first bytes without affecting the SOCKS5 peek in
 /// [`super::serve`].
 pub(super) async fn handle(socket: TcpStream, client: &Client, cfg: &Proxy) -> Result<()> {
+    let peer = socket.peer_addr()?;
     let (tx, mut rx) = mpsc::channel(64);
     // The auto builder requires a `'static` service future, so own shared state.
     let client = client.clone();
@@ -69,7 +78,7 @@ pub(super) async fn handle(socket: TcpStream, client: &Client, cfg: &Proxy) -> R
         let client = client.clone();
         let cfg = cfg.clone();
         let tx = tx.clone();
-        async move { dispatch(req, &client, &cfg, &tx).await }
+        async move { dispatch(req, &client, &cfg, &tx, peer).await }
     });
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
@@ -128,6 +137,7 @@ async fn dispatch(
     client: &Client,
     cfg: &Proxy,
     tx: &mpsc::Sender<Pending>,
+    addr: SocketAddr,
 ) -> Result<Reply, Infallible> {
     if !authenticated(req.headers(), cfg) {
         let mut response = empty(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
@@ -137,16 +147,28 @@ async fn dispatch(
         return Ok(response);
     }
     if req.method() == Method::CONNECT && req.extensions().get::<hyper::ext::Protocol>().is_some() {
-        return Ok(extended_connect(req, client, tx).await);
+        return Ok(extended_connect(req, client, tx, addr).await);
     }
     let h2 = req.version() == Version::HTTP_2;
+    let req_url = req.uri().to_string();
     let Ok(prepared) = prepare(&mut req) else {
         return Ok(empty(StatusCode::BAD_REQUEST));
     };
-    let Ok(remote) = client.tcp(&prepared.target).await else {
-        return Ok(empty(StatusCode::BAD_GATEWAY));
-    };
     if req.method() == Method::CONNECT {
+        let req_addr = prepared.target.clone();
+        crate::log_debug!("HTTP CONNECT request", "addr" => addr, "reqAddr" => &req_addr);
+        let remote = match client.tcp(&req_addr).await {
+            Ok(remote) => remote,
+            Err(error) => {
+                crate::log_warn!(
+                    "HTTP CONNECT error",
+                    "addr" => addr,
+                    "reqAddr" => &req_addr,
+                    "error" => &error
+                );
+                return Ok(empty(StatusCode::BAD_GATEWAY));
+            }
+        };
         // Return the tunnel to the connection owner: HTTP/1.1 keeps the
         // listener task alive for the tunnel lifetime, while HTTP/2 bridges
         // streams concurrently with the multiplexed connection.
@@ -154,31 +176,87 @@ async fn dispatch(
             upgrade: hyper::upgrade::on(req),
             remote,
             h2,
+            addr,
+            req_addr: req_addr.clone(),
         };
         if tx.send(pending).await.is_err() {
+            crate::log_warn!(
+                "HTTP CONNECT error",
+                "addr" => addr,
+                "reqAddr" => &req_addr,
+                "error" => "proxy connection closed"
+            );
             return Ok(empty(StatusCode::BAD_GATEWAY));
         }
         return Ok(empty(StatusCode::OK));
     }
+    crate::log_debug!("HTTP request", "addr" => addr, "reqURL" => &req_url);
+    let remote = match client.tcp(&prepared.target).await {
+        Ok(remote) => remote,
+        Err(error) => {
+            crate::log_warn!(
+                "HTTP error",
+                "addr" => addr,
+                "reqURL" => &req_url,
+                "error" => &error
+            );
+            return Ok(empty(StatusCode::BAD_GATEWAY));
+        }
+    };
     // For an HTTP/1.1 upgrade request, hyper registered an OnUpgrade pending
     // while parsing the headers. Grab it before the request is consumed.
     let client_upgrade = prepared.upgrade.then(|| hyper::upgrade::on(&mut req));
     match forward(req, remote, prepared.upgrade).await {
-        Ok(Forwarded::Response(response)) => Ok(response),
+        Ok(Forwarded::Response(response)) => {
+            crate::log_debug!("HTTP closed", "addr" => addr, "reqURL" => &req_url);
+            Ok(response)
+        }
         Ok(Forwarded::Upgrade { response, origin }) => {
             let Some(client) = client_upgrade else {
+                crate::log_warn!(
+                    "HTTP error",
+                    "addr" => addr,
+                    "reqURL" => &req_url,
+                    "error" => "missing client upgrade"
+                );
                 return Ok(empty(StatusCode::BAD_GATEWAY));
             };
             let Ok(reply) = switching_protocols(&response) else {
+                crate::log_warn!(
+                    "HTTP error",
+                    "addr" => addr,
+                    "reqURL" => &req_url,
+                    "error" => "invalid switching protocols response"
+                );
                 return Ok(empty(StatusCode::BAD_GATEWAY));
             };
-            let pending = Pending::Upgrade { client, origin, h2 };
+            let pending = Pending::Upgrade {
+                client,
+                origin,
+                h2,
+                addr,
+                req_url: req_url.clone(),
+            };
             if tx.send(pending).await.is_err() {
+                crate::log_warn!(
+                    "HTTP error",
+                    "addr" => addr,
+                    "reqURL" => &req_url,
+                    "error" => "proxy connection closed"
+                );
                 return Ok(empty(StatusCode::BAD_GATEWAY));
             }
             Ok(reply)
         }
-        Err(_) => Ok(empty(StatusCode::BAD_GATEWAY)),
+        Err(error) => {
+            crate::log_warn!(
+                "HTTP error",
+                "addr" => addr,
+                "reqURL" => &req_url,
+                "error" => &error
+            );
+            Ok(empty(StatusCode::BAD_GATEWAY))
+        }
     }
 }
 
@@ -190,6 +268,7 @@ async fn extended_connect(
     mut req: Request<Incoming>,
     client: &Client,
     tx: &mpsc::Sender<Pending>,
+    addr: SocketAddr,
 ) -> Reply {
     let protocol = req
         .extensions()
@@ -202,21 +281,45 @@ async fn extended_connect(
     let Ok((target, outbound)) = extended_upgrade(&req) else {
         return empty(StatusCode::BAD_REQUEST);
     };
-    let Ok(remote) = client.tcp(&target).await else {
-        return empty(StatusCode::BAD_GATEWAY);
+    crate::log_debug!("HTTP CONNECT request", "addr" => addr, "reqAddr" => &target);
+    let remote = match client.tcp(&target).await {
+        Ok(remote) => remote,
+        Err(error) => {
+            crate::log_warn!(
+                "HTTP CONNECT error",
+                "addr" => addr,
+                "reqAddr" => &target,
+                "error" => &error
+            );
+            return empty(StatusCode::BAD_GATEWAY);
+        }
     };
     let client_upgrade = hyper::upgrade::on(&mut req);
     match forward(outbound, remote, true).await {
         Ok(Forwarded::Upgrade { response, origin }) => {
             let Ok(reply) = extended_accept(&response) else {
+                crate::log_warn!(
+                    "HTTP CONNECT error",
+                    "addr" => addr,
+                    "reqAddr" => &target,
+                    "error" => "invalid extended CONNECT response"
+                );
                 return empty(StatusCode::BAD_GATEWAY);
             };
             let pending = Pending::Upgrade {
                 client: client_upgrade,
                 origin,
                 h2: true,
+                addr,
+                req_url: format!("ws://{target}"),
             };
             if tx.send(pending).await.is_err() {
+                crate::log_warn!(
+                    "HTTP CONNECT error",
+                    "addr" => addr,
+                    "reqAddr" => &target,
+                    "error" => "proxy connection closed"
+                );
                 return empty(StatusCode::BAD_GATEWAY);
             }
             reply
@@ -224,10 +327,24 @@ async fn extended_connect(
         // A 2xx response other than 101 would look like a successful CONNECT
         // to the h2 client even though the origin never switched protocols.
         Ok(Forwarded::Response(response)) if response.status().is_success() => {
+            crate::log_warn!(
+                "HTTP CONNECT error",
+                "addr" => addr,
+                "reqAddr" => &target,
+                "error" => "origin did not switch protocols"
+            );
             empty(StatusCode::BAD_GATEWAY)
         }
         Ok(Forwarded::Response(response)) => response,
-        Err(_) => empty(StatusCode::BAD_GATEWAY),
+        Err(error) => {
+            crate::log_warn!(
+                "HTTP CONNECT error",
+                "addr" => addr,
+                "reqAddr" => &target,
+                "error" => &error
+            );
+            empty(StatusCode::BAD_GATEWAY)
+        }
     }
 }
 
@@ -315,19 +432,56 @@ async fn bridge(pending: Pending) -> Result<()> {
         Pending::Connect {
             upgrade,
             mut remote,
+            addr,
+            req_addr,
             ..
         } => {
-            // Hyper's upgraded stream includes bytes read beyond the headers.
-            let mut client = TokioIo::new(upgrade.await?);
-            io::copy_bidirectional(&mut client, &mut remote).await?;
+            let result = async {
+                // Hyper's upgraded stream includes bytes read beyond the headers.
+                let mut client = TokioIo::new(upgrade.await?);
+                io::copy_bidirectional(&mut client, &mut remote).await?;
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+            match &result {
+                Ok(()) => {
+                    crate::log_debug!("HTTP CONNECT closed", "addr" => addr, "reqAddr" => &req_addr)
+                }
+                Err(error) => crate::log_warn!(
+                    "HTTP CONNECT error",
+                    "addr" => addr,
+                    "reqAddr" => &req_addr,
+                    "error" => error
+                ),
+            }
+            result
         }
-        Pending::Upgrade { client, origin, .. } => {
-            let mut client = TokioIo::new(client.await?);
-            let mut origin = TokioIo::new(origin.await?);
-            io::copy_bidirectional(&mut client, &mut origin).await?;
+        Pending::Upgrade {
+            client,
+            origin,
+            addr,
+            req_url,
+            ..
+        } => {
+            let result = async {
+                let mut client = TokioIo::new(client.await?);
+                let mut origin = TokioIo::new(origin.await?);
+                io::copy_bidirectional(&mut client, &mut origin).await?;
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+            match &result {
+                Ok(()) => crate::log_debug!("HTTP closed", "addr" => addr, "reqURL" => &req_url),
+                Err(error) => crate::log_warn!(
+                    "HTTP error",
+                    "addr" => addr,
+                    "reqURL" => &req_url,
+                    "error" => error
+                ),
+            }
+            result
         }
     }
-    Ok(())
 }
 
 fn empty(status: StatusCode) -> Reply {

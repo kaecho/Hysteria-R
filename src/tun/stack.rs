@@ -206,7 +206,7 @@ async fn tcp_accept(
                 if let Err(error) = done
                     && !error.is_cancelled()
                 {
-                    crate::log_warn!("TUN TCP task failed: {error}");
+                    crate::log_warn!("TUN TCP task failed", "error" => error.to_string());
                 }
             }
             item = listener.next() => {
@@ -336,13 +336,13 @@ async fn udp_dispatch(
                         flows.remove(&source);
                         let addr = source.to_string();
                         if let Some(error) = &error {
-                            crate::log_warn!("TUN UDP {addr}: {error:#}");
+                            crate::log_warn!("TUN UDP error", "addr" => &addr, "error" => error);
                         }
                         logger.udp_error(&addr, error.as_ref());
                     }
                     Err(error) => {
                         if !error.is_cancelled() {
-                            crate::log_warn!("TUN UDP task failed: {error}");
+                            crate::log_warn!("TUN UDP task failed", "error" => error.to_string());
                         }
                     }
                 }
@@ -362,7 +362,9 @@ async fn udp_dispatch(
                 }
                 if flows.len() >= MAX_UDP_FLOWS {
                     crate::log_warn!(
-                        "TUN UDP flow limit ({MAX_UDP_FLOWS}) reached; dropping datagram from {source}"
+                        "TUN UDP flow limit reached; dropping datagram",
+                        "limit" => MAX_UDP_FLOWS,
+                        "addr" => source
                     );
                     continue;
                 }
@@ -406,8 +408,9 @@ async fn udp_flow(
                 }
                 if data.len() > MAX_UDP_PAYLOAD {
                     crate::log_warn!(
-                        "TUN UDP: dropping oversized datagram ({} bytes) from {source}",
-                        data.len()
+                        "TUN UDP: dropping oversized datagram",
+                        "bytes" => data.len(),
+                        "addr" => source
                     );
                     continue;
                 }

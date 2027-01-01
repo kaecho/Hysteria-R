@@ -683,8 +683,9 @@ async fn chrome_parrot_modes_tcp_udp_forwarding() -> Result<()> {
             client
                 .wait_log(
                     &[
-                        &format!("client ready 127.0.0.1:{tcp_port}"),
-                        &format!("client ready 127.0.0.1:{udp_port}"),
+                        "connected to server",
+                        "TCP forwarding listening",
+                        "UDP forwarding listening",
                     ],
                     Duration::from_secs(20),
                 )
@@ -1014,7 +1015,8 @@ impl Drop for Proc {
     }
 }
 
-/// Spawn the Rust server binary and wait for `server ready <addr>`.
+/// Spawn the Rust server binary and wait for `server up and running` with its
+/// bound `listen` address.
 async fn start_rust_server(dir: &Path, yaml: &str, tag: &str) -> Result<(SocketAddr, Proc)> {
     let cfg = dir.join(format!("rust-server-{tag}.yaml"));
     fs::write(&cfg, yaml)?;
@@ -1035,16 +1037,15 @@ async fn start_rust_server(dir: &Path, yaml: &str, tag: &str) -> Result<(SocketA
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let text = proc.log_text();
-        if let Some(addr) = text
-            .lines()
-            .find_map(|line| line.strip_prefix("server ready "))
-        {
-            return Ok((
-                addr.trim()
-                    .parse()
-                    .context("parsing server ready address")?,
-                proc,
-            ));
+        if let Some(addr) = text.lines().find_map(|line| {
+            if !line.contains("server up and running") {
+                return None;
+            }
+            let fields = line.rsplit('\t').next()?;
+            let value: serde_json::Value = serde_json::from_str(fields).ok()?;
+            value.get("listen")?.as_str()?.parse::<SocketAddr>().ok()
+        }) {
+            return Ok((addr, proc));
         }
         let exited = match proc.child.as_mut() {
             Some(child) => child.try_wait().context("polling rust server")?.is_some(),
@@ -1058,7 +1059,7 @@ async fn start_rust_server(dir: &Path, yaml: &str, tag: &str) -> Result<(SocketA
         }
         if Instant::now() >= deadline {
             bail!(
-                "timed out waiting for Rust server ready:\n{}",
+                "timed out waiting for Rust server up and running:\n{}",
                 tail(&text, 6000)
             );
         }
@@ -2014,7 +2015,10 @@ async fn tun_official_case(official: &Path) -> Result<()> {
     let client_log = dir.path().join("rust-client.log");
     let mut client = spawn_rust_client(&client_cfg, &client_log)?;
     client
-        .wait_log(&["client ready tun:hytun0"], Duration::from_secs(20))
+        .wait_log(
+            &["TUN listening", "\"interface\": \"hytun0\""],
+            Duration::from_secs(20),
+        )
         .await
         .context("Rust TUN client did not become ready")?;
     wait_tun_ready().await?;

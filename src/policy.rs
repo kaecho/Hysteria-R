@@ -1703,8 +1703,13 @@ impl Policy {
                 let result = tokio::task::spawn_blocking(move || policy.refresh_geo()).await;
                 match result {
                     Ok(Ok(())) => {}
-                    Ok(Err(err)) => crate::log_warn!("geo database refresh failed: {err:#}"),
-                    Err(err) => crate::log_warn!("geo database refresh task failed: {err}"),
+                    Ok(Err(err)) => {
+                        crate::log_warn!("geo database refresh failed", "error" => &err)
+                    }
+                    Err(err) => crate::log_warn!(
+                        "geo database refresh task failed",
+                        "error" => err.to_string()
+                    ),
                 }
             }
         });

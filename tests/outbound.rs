@@ -1346,6 +1346,24 @@ struct E2e {
     _server: Child,
 }
 
+fn parse_log_line(line: &str) -> (String, serde_json::Value) {
+    if line.starts_with('{')
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(line)
+    {
+        let msg = value["msg"].as_str().unwrap_or("").to_owned();
+        return (msg, value);
+    }
+    let mut parts = line.splitn(4, '\t');
+    let _time = parts.next();
+    let _level = parts.next();
+    let msg = parts.next().unwrap_or("").to_owned();
+    let fields = parts
+        .next()
+        .and_then(|fields| serde_json::from_str(fields).ok())
+        .unwrap_or(serde_json::Value::Null);
+    (msg, fields)
+}
+
 async fn start_bin(mut cmd: Command, role: &str) -> Result<(Child, SocketAddr)> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let mut child = cmd
@@ -1354,20 +1372,24 @@ async fn start_bin(mut cmd: Command, role: &str) -> Result<(Child, SocketAddr)> 
         .spawn()
         .context("spawning binary")?;
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let ready_prefix = format!("{role} ready ");
-    let line = loop {
+    let addr: SocketAddr = loop {
         let line = lines.next_line().await?.context("child did not start")?;
-        if line.starts_with(&ready_prefix) {
-            break line;
-        }
-        // Skip log lines emitted before startup completes (e.g. geo download).
+        // Surface log lines (e.g. geo download) in cargo's captured output.
         eprintln!("[{role}] {line}");
+        let (msg, fields) = parse_log_line(&line);
+        if role == "server" && msg == "server up and running" {
+            break fields["listen"]
+                .as_str()
+                .context("no listen address")?
+                .parse()?;
+        }
+        if role == "client" && msg.ends_with(" listening") {
+            break fields["addr"]
+                .as_str()
+                .context("no listener address")?
+                .parse()?;
+        }
     };
-    let addr: SocketAddr = line
-        .split_whitespace()
-        .nth(2)
-        .context("no address in ready line")?
-        .parse()?;
     let role = role.to_owned();
     tokio::spawn(async move {
         while let Ok(Some(line)) = lines.next_line().await {
@@ -1690,7 +1712,7 @@ async fn e2e_geo_auto_download_at_bind() -> Result<()> {
     );
     let dir = tempfile::tempdir()?;
     // No acl.geoip path: the server downloads geoip.dat during warm-up before
-    // reporting "server ready".
+    // reporting "server up and running".
     let lab = E2e::start_with_env(
         dir,
         &server_yaml,

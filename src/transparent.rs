@@ -81,6 +81,8 @@ pub fn validate(cfg: &ClientConfig) -> Result<()> {
 /// [`crate::Client::run`] can announce them like ordinary listeners.
 pub struct Listeners {
     addresses: Vec<SocketAddr>,
+    /// Configured listener kind and bound address, used for startup logs.
+    named: Vec<(&'static str, SocketAddr)>,
     #[cfg(target_os = "linux")]
     entries: Vec<linux::Entry>,
     /// Firewall cleanup guards. Dropped after the listener sockets so rules are
@@ -93,6 +95,11 @@ impl Listeners {
     /// Local addresses the configured listeners are bound to.
     pub fn addresses(&self) -> &[SocketAddr] {
         &self.addresses
+    }
+
+    /// Listener kind (`TCP transparent proxy`, etc.) and bound address.
+    pub fn named_addresses(&self) -> &[(&'static str, SocketAddr)] {
+        &self.named
     }
 
     /// Whether any transparent listener is configured.
@@ -137,9 +144,10 @@ pub fn bind(client: Client, cfg: &ClientConfig) -> Result<Listeners> {
     validate(cfg)?;
     #[cfg(target_os = "linux")]
     {
-        let (entries, addresses, firewall) = linux::bind(client, cfg)?;
+        let (entries, addresses, named, firewall) = linux::bind(client, cfg)?;
         Ok(Listeners {
             addresses,
+            named,
             entries,
             firewall,
         })
@@ -152,6 +160,7 @@ pub fn bind(client: Client, cfg: &ClientConfig) -> Result<Listeners> {
         }
         Ok(Listeners {
             addresses: Vec::new(),
+            named: Vec::new(),
         })
     }
 }
@@ -218,12 +227,17 @@ mod linux {
         }
     }
 
-    pub(super) fn bind(
-        client: Client,
-        cfg: &ClientConfig,
-    ) -> Result<(Vec<Entry>, Vec<SocketAddr>, Vec<Cleanup>)> {
+    type BoundListeners = (
+        Vec<Entry>,
+        Vec<SocketAddr>,
+        Vec<(&'static str, SocketAddr)>,
+        Vec<Cleanup>,
+    );
+
+    pub(super) fn bind(client: Client, cfg: &ClientConfig) -> Result<BoundListeners> {
         let mut entries = Vec::new();
         let mut addresses = Vec::new();
+        let mut named = Vec::new();
         let mut tproxy_auto: Vec<(Proto, u16, bool, bool)> = Vec::new();
         let mut redirect_auto: Vec<(u16, bool, bool)> = Vec::new();
 
@@ -233,6 +247,7 @@ mod linux {
                 tcp_listener(addr, true).with_context(|| format!("binding tcpTProxy on {addr}"))?;
             let bound = listener.local_addr()?;
             addresses.push(bound);
+            named.push(("TCP transparent proxy", bound));
             if t.auto_firewall {
                 let (v4, v6) = auto_families(addr);
                 tproxy_auto.push((Proto::Tcp, bound.port(), v4, v6));
@@ -253,7 +268,14 @@ mod linux {
                 .local_addr()?
                 .port();
             for socket in &sockets {
-                addresses.push(socket.local_addr()?);
+                let bound = socket.local_addr()?;
+                addresses.push(bound);
+                if named
+                    .last()
+                    .is_none_or(|(kind, _)| *kind != "UDP transparent proxy")
+                {
+                    named.push(("UDP transparent proxy", bound));
+                }
             }
             if t.auto_firewall {
                 let (v4, v6) = auto_families(addr);
@@ -271,6 +293,7 @@ mod linux {
                 .with_context(|| format!("binding tcpRedirect on {addr}"))?;
             let bound = listener.local_addr()?;
             addresses.push(bound);
+            named.push(("TCP redirect", bound));
             if t.auto_firewall {
                 let (v4, v6) = auto_families(addr);
                 redirect_auto.push((bound.port(), v4, v6));
@@ -317,7 +340,7 @@ mod linux {
                 firewall_guards.push(policy);
             }
         }
-        Ok((entries, addresses, firewall_guards))
+        Ok((entries, addresses, named, firewall_guards))
     }
 
     /// Address families intercepted by auto-firewall for a listen address.
@@ -798,15 +821,31 @@ mod linux {
                     // With TPROXY the accepted socket's local address is the
                     // destination the client originally connected to.
                     let target = normalize_target(local.local_addr()?);
+                    crate::log_debug!(
+                        "TCP transparent proxy connect",
+                        "addr" => peer,
+                        "reqAddr" => target
+                    );
                     let client = client.clone();
                     tasks.spawn(async move {
-                        match client.tcp(&target.to_string()).await {
-                            Ok(mut tunnel) => {
-                                if let Err(e) = tokio::io::copy_bidirectional(&mut local, &mut tunnel).await {
-                                    crate::log_warn!("TCP TPROXY {peer} -> {target}: {e}");
-                                }
-                            }
-                            Err(e) => crate::log_warn!("TCP TPROXY {peer} -> {target}: {e}"),
+                        let result = async {
+                            let mut tunnel = client.tcp(&target.to_string()).await?;
+                            tokio::io::copy_bidirectional(&mut local, &mut tunnel).await?;
+                            anyhow::Ok(())
+                        }
+                        .await;
+                        match &result {
+                            Ok(()) => crate::log_debug!(
+                                "TCP transparent proxy closed",
+                                "addr" => peer,
+                                "reqAddr" => target
+                            ),
+                            Err(e) => crate::log_warn!(
+                                "TCP transparent proxy error",
+                                "addr" => peer,
+                                "reqAddr" => target,
+                                "error" => e
+                            ),
                         }
                     });
                 }
@@ -826,17 +865,37 @@ mod linux {
                         let target = match original_dst(local.as_raw_fd()) {
                             Ok(addr) => normalize_target(addr),
                             Err(e) => {
-                                crate::log_warn!("TCP redirect {peer}: cannot get original destination: {e}");
+                                crate::log_warn!(
+                                    "TCP redirect error",
+                                    "addr" => peer,
+                                    "error" => e
+                                );
                                 return;
                             }
                         };
-                        match client.tcp(&target.to_string()).await {
-                            Ok(mut tunnel) => {
-                                if let Err(e) = tokio::io::copy_bidirectional(&mut local, &mut tunnel).await {
-                                    crate::log_warn!("TCP redirect {peer} -> {target}: {e}");
-                                }
-                            }
-                            Err(e) => crate::log_warn!("TCP redirect {peer} -> {target}: {e}"),
+                        crate::log_debug!(
+                            "TCP redirect connect",
+                            "addr" => peer,
+                            "reqAddr" => target
+                        );
+                        let result = async {
+                            let mut tunnel = client.tcp(&target.to_string()).await?;
+                            tokio::io::copy_bidirectional(&mut local, &mut tunnel).await?;
+                            anyhow::Ok(())
+                        }
+                        .await;
+                        match &result {
+                            Ok(()) => crate::log_debug!(
+                                "TCP redirect closed",
+                                "addr" => peer,
+                                "reqAddr" => target
+                            ),
+                            Err(e) => crate::log_warn!(
+                                "TCP redirect error",
+                                "addr" => peer,
+                                "reqAddr" => target,
+                                "error" => e
+                            ),
                         }
                     });
                 }
@@ -894,9 +953,24 @@ mod linux {
             let client = client.clone();
             let target = datagram.dst.to_string();
             let (src, dst) = (datagram.src, datagram.dst);
+            crate::log_debug!(
+                "UDP transparent proxy connect",
+                "addr" => src,
+                "reqAddr" => dst
+            );
             tasks.spawn(async move {
-                if let Err(e) = udp_session(client, src, dst, target, idle, rx, init).await {
-                    crate::log_warn!("UDP TPROXY {src} -> {dst}: {e}");
+                match udp_session(client, src, dst, target, idle, rx, init).await {
+                    Ok(()) => crate::log_debug!(
+                        "UDP transparent proxy closed",
+                        "addr" => src,
+                        "reqAddr" => dst
+                    ),
+                    Err(e) => crate::log_warn!(
+                        "UDP transparent proxy error",
+                        "addr" => src,
+                        "reqAddr" => dst,
+                        "error" => e
+                    ),
                 }
             });
         }

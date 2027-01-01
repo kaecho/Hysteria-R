@@ -115,8 +115,25 @@ impl Default for Sniffer {
 impl Sniffer {
     /// Build a sniffer from the `sniff` config section.
     pub fn from_config(cfg: &config::Sniff) -> Result<Self> {
-        let timeout = config::seconds(cfg.timeout.as_deref(), 4, 1, 60)
-            .map_err(|err| anyhow!("sniff.timeout: {err:#}"))?;
+        // Upstream accepts any timeout (zero uses the 4s default). Keep a wide
+        // range instead of upstream's old 1s–60s bound so official configs with
+        // sub-second or long timeouts still work.
+        let timeout = match cfg.timeout.as_deref() {
+            None => DEFAULT_SNIFF_TIMEOUT,
+            Some(raw) => {
+                let duration =
+                    config::duration_or_zero(raw).map_err(|err| anyhow!("sniff.timeout: {err}"))?;
+                if duration.is_zero() {
+                    DEFAULT_SNIFF_TIMEOUT
+                } else {
+                    if !(Duration::from_millis(1)..=Duration::from_secs(86_400)).contains(&duration)
+                    {
+                        return Err(anyhow!("sniff.timeout: must be between 1ms and 24h"));
+                    }
+                    duration
+                }
+            }
+        };
         let parse_ports = |raw: &str, field: &str| -> Result<Option<PortUnion>> {
             if raw.trim().is_empty() {
                 return Ok(None);

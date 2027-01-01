@@ -2,9 +2,9 @@
 //!
 //! The trait mirrors upstream Hysteria's `tun.EventLogger` callbacks
 //! (`TCPRequest`, `TCPError`, `UDPRequest`, `UDPError`). A `None` error means
-//! the flow closed normally (EOF or idle timeout).
-
-use std::sync::OnceLock;
+//! the flow closed normally (EOF or idle timeout). The default logger emits
+//! the same messages and fields as upstream, at debug for requests/normal
+//! closes and warn for errors.
 
 /// Receives TUN flow lifecycle events.
 pub trait TunEventLogger: Send + Sync + 'static {
@@ -18,49 +18,36 @@ pub trait TunEventLogger: Send + Sync + 'static {
     fn udp_error(&self, addr: &str, error: Option<&anyhow::Error>);
 }
 
-/// Default logger writing errors to stderr. Per-connection request and close
-/// events are only printed when `HYSTERIA_TUN_DEBUG` is set, matching the
-/// upstream debug-level request logs.
+/// Default logger emitting upstream-compatible TUN flow events to stderr.
+/// Request and normal-close records are debug-level; errors are warn-level.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StderrEventLogger;
 
-impl StderrEventLogger {
-    fn debug() -> bool {
-        static DEBUG: OnceLock<bool> = OnceLock::new();
-        *DEBUG.get_or_init(|| std::env::var_os("HYSTERIA_TUN_DEBUG").is_some())
-    }
-}
-
 impl TunEventLogger for StderrEventLogger {
     fn tcp_request(&self, addr: &str, req_addr: &str) {
-        if Self::debug() {
-            crate::log_debug!("TUN TCP request addr={addr} reqAddr={req_addr}");
-        }
+        crate::log_debug!("TUN TCP request", "addr" => addr, "reqAddr" => req_addr);
     }
 
     fn tcp_error(&self, addr: &str, req_addr: &str, error: Option<&anyhow::Error>) {
         match error {
-            Some(error) => {
-                crate::log_warn!("TUN TCP error addr={addr} reqAddr={req_addr}: {error:#}")
-            }
-            None if Self::debug() => {
-                crate::log_debug!("TUN TCP closed addr={addr} reqAddr={req_addr}");
-            }
-            None => {}
+            Some(error) => crate::log_warn!(
+                "TUN TCP error",
+                "addr" => addr,
+                "reqAddr" => req_addr,
+                "error" => error
+            ),
+            None => crate::log_debug!("TUN TCP closed", "addr" => addr, "reqAddr" => req_addr),
         }
     }
 
     fn udp_request(&self, addr: &str) {
-        if Self::debug() {
-            crate::log_debug!("TUN UDP request addr={addr}");
-        }
+        crate::log_debug!("TUN UDP request", "addr" => addr);
     }
 
     fn udp_error(&self, addr: &str, error: Option<&anyhow::Error>) {
         match error {
-            Some(error) => crate::log_warn!("TUN UDP error addr={addr}: {error:#}"),
-            None if Self::debug() => crate::log_debug!("TUN UDP closed addr={addr}"),
-            None => {}
+            Some(error) => crate::log_warn!("TUN UDP error", "addr" => addr, "error" => error),
+            None => crate::log_debug!("TUN UDP closed", "addr" => addr),
         }
     }
 }

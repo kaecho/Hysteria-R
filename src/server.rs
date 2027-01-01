@@ -98,7 +98,7 @@ impl State {
             tokio::time::timeout_at(deadline, crate::mux::channel(&conn)).await??;
         // Until the auth response has been issued, only the real HTTP/3 stack
         // receives streams. Never hand unauthenticated streams to the TCP relay.
-        let (id, pacer) = {
+        let (id, pacer, tx_rate) = {
             let login = tokio::time::timeout_at(
                 deadline,
                 auth::accept(
@@ -123,20 +123,29 @@ impl State {
                 }
             }
         };
+        let addr = conn.remote_address();
+        crate::log_info!("client connected", "addr" => addr, "id" => &id, "tx" => tx_rate);
         let peer = Peer {
             engine: self.engine.clone(),
             auth_id: id.clone().into(),
-            client_addr: conn.remote_address(),
-            traffic: Arc::new(Traffic::new(self.stats.clone(), id, &conn)),
+            client_addr: addr,
+            traffic: Arc::new(Traffic::new(self.stats.clone(), id.clone(), &conn)),
             speed: self.speed,
             pacer,
         };
-        tokio::select! {
+        let result = tokio::select! {
             result=tcp::serve(&conn,&peer,tx)=>result,
             result=auth::serve(&mut http,&self.site)=>result,
             result=udp::serve(&conn,&peer,self.idle),if udp=>result,
             _=conn.closed()=>Ok(()),
+        };
+        match &result {
+            Ok(()) => crate::log_info!("client disconnected", "addr" => addr, "id" => &id),
+            Err(error) => {
+                crate::log_info!("client disconnected", "addr" => addr, "id" => &id, "error" => error)
+            }
         }
+        result
     }
 }
 
@@ -246,8 +255,8 @@ impl Server {
         };
         if let Some(list) = transport::ech_config_list(&cfg)? {
             crate::log_info!(
-                "ECH enabled, set the following config list on clients (tls.ech): {}",
-                crate::ech::config_list_base64(&list)
+                "ECH enabled, set the following config list on clients (tls.ech)",
+                "configList" => crate::ech::config_list_base64(&list)
             );
         }
         let (endpoint, realm_runtime, firewall) = if let Some(addr) = realm_addr {
@@ -355,10 +364,27 @@ impl Server {
         if let Some(runtime) = &realm {
             runtime.start();
         }
+        if let Some(listener) = &masq_http
+            && let Ok(addr) = listener.local_addr()
+        {
+            crate::log_info!("masquerade HTTP server up and running", "listen" => addr);
+        }
+        if let Some(listener) = &masq_https
+            && let Ok(addr) = listener.local_addr()
+        {
+            crate::log_info!("masquerade HTTPS server up and running", "listen" => addr);
+        }
+        if let Some((listener, _, _)) = &api
+            && let Ok(addr) = listener.local_addr()
+        {
+            crate::log_info!("traffic stats server up and running", "listen" => addr);
+        }
         // Announce readiness from inside `run` so callers only observe the
         // ready line once the endpoint is about to be polled for connections.
+        // The actual bound address is reported so `listen: ...:0` callers can
+        // discover the assigned port; the message and field match upstream.
         if let Ok(addr) = endpoint.local_addr() {
-            eprintln!("server ready {addr}");
+            crate::log_info!("server up and running", "listen" => addr);
         }
         let result = async {
             let mut tasks = JoinSet::new();
@@ -397,7 +423,7 @@ impl Server {
                         if tasks.len()>=64 {incoming.refuse();continue;}
                         let state=state.clone();
                         tasks.spawn(async move{
-                            if let Err(e)=state.session(incoming).await{crate::log_warn!("session ended: {e}");}
+                            if let Err(e)=state.session(incoming).await{crate::log_debug!("session ended", "error" => e);}
                         });
                     }
                 }

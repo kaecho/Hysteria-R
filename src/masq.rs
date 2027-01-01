@@ -314,7 +314,7 @@ impl Proxy {
         let resp = match builder.send().await {
             Ok(resp) => resp,
             Err(e) => {
-                crate::log_warn!("HTTP reverse proxy error: {e}");
+                crate::log_warn!("HTTP reverse proxy error", "error" => format!("{e}"));
                 return Ok(Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
                     .body(Body::empty())?);
@@ -342,7 +342,7 @@ impl Proxy {
         let stream = match UnixStream::connect(path).await {
             Ok(stream) => stream,
             Err(e) => {
-                crate::log_warn!("HTTP reverse proxy unix connect error: {e}");
+                crate::log_warn!("HTTP reverse proxy error", "error" => format!("{e}"));
                 return Ok(Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
                     .body(Body::empty())?);
@@ -367,7 +367,7 @@ impl Proxy {
         let resp = match sender.send_request(out).await {
             Ok(resp) => resp,
             Err(e) => {
-                crate::log_warn!("HTTP reverse proxy unix request error: {e}");
+                crate::log_warn!("HTTP reverse proxy error", "error" => format!("{e}"));
                 return Ok(Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
                     .body(Body::empty())?);
@@ -594,6 +594,19 @@ async fn handle_http_request(
     force_https: bool,
     scheme: &'static str,
 ) -> Result<Response<Body>, Infallible> {
+    crate::log_debug!(
+        "masquerade request",
+        "addr" => peer,
+        "method" => req.method().as_str(),
+        "host" => req
+            .headers()
+            .get(http::header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .or_else(|| req.uri().authority().map(|a| a.as_str()))
+            .unwrap_or(""),
+        "url" => req.uri().to_string(),
+        "quic" => false
+    );
     let (parts, body) = req.into_parts();
     if force_https {
         let host = parts
@@ -651,7 +664,7 @@ async fn handle_http_request(
     let resp = match site.respond(&request, body, &ctx).await {
         Ok(resp) => resp,
         Err(e) => {
-            crate::log_warn!("masquerade HTTP error: {e:#}");
+            crate::log_warn!("masquerade HTTP error", "error" => &e);
             error_response(StatusCode::BAD_GATEWAY)
         }
     };

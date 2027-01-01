@@ -109,7 +109,11 @@ impl Recv {
     /// transmission of the value is recommended. If the boolean value is
     /// `false` the new window should only be transmitted if a previous transmission
     /// had failed.
-    pub(super) fn max_stream_data(&mut self, stream_receive_window: u64) -> (u64, ShouldTransmit) {
+    pub(super) fn max_stream_data(
+        &mut self,
+        stream_receive_window: u64,
+        initial_stream_receive_window: u64,
+    ) -> (u64, ShouldTransmit) {
         let max_stream_data = self.assembler.bytes_read() + stream_receive_window;
 
         // Only announce a window update if it's significant enough
@@ -118,9 +122,14 @@ impl Recv {
         // the decision, and accommodate for streams using bigger windows requiring
         // less updates. A fixed size would also work - but it would need to be
         // smaller than `stream_receive_window` in order to make sure the stream
-        // does not get stuck.
+        // does not get stuck. If the advertised initial window is smaller than
+        // the effective window (ChromeParrot), also update once half of the
+        // initial credit has been consumed so the peer cannot stall first.
         let diff = max_stream_data - self.sent_max_stream_data;
-        let transmit = self.can_send_flow_control() && diff >= (stream_receive_window / 8);
+        let threshold = (stream_receive_window / 8)
+            .min(initial_stream_receive_window / 2)
+            .max(1);
+        let transmit = self.can_send_flow_control() && diff >= threshold;
         (max_stream_data, ShouldTransmit(transmit))
     }
 
@@ -362,7 +371,10 @@ impl<'a> Chunks<'a> {
 
         // If the stream hasn't finished, we may need to issue stream-level flow control credit
         if let ChunksState::Readable(mut rs) = state {
-            let (_, max_stream_data) = rs.max_stream_data(self.streams.stream_receive_window);
+            let (_, max_stream_data) = rs.max_stream_data(
+                self.streams.stream_receive_window,
+                self.streams.initial_stream_receive_window,
+            );
             should_transmit |= max_stream_data.0;
             if max_stream_data.0 {
                 self.pending.max_stream_data.insert(self.id);
@@ -483,7 +495,7 @@ mod tests {
             "full connection flow control credit is issued by stop"
         );
 
-        let (max_stream_data, transmit) = s.max_stream_data(RECV_WINDOW);
+        let (max_stream_data, transmit) = s.max_stream_data(RECV_WINDOW, RECV_WINDOW);
         assert!(!transmit.should_transmit());
         assert_eq!(
             max_stream_data, RECV_WINDOW,
@@ -508,7 +520,7 @@ mod tests {
         assert_eq!(new_bytes, RECV_WINDOW - (INITIAL_OFFSET + INITIAL_BYTES));
         assert!(!is_closed);
 
-        let (max_stream_data, transmit) = s.max_stream_data(RECV_WINDOW);
+        let (max_stream_data, transmit) = s.max_stream_data(RECV_WINDOW, RECV_WINDOW);
         assert!(!transmit.should_transmit());
         assert_eq!(
             max_stream_data, RECV_WINDOW,
@@ -535,11 +547,30 @@ mod tests {
         );
         assert!(!is_closed);
 
-        let (max_stream_data, transmit) = s.max_stream_data(RECV_WINDOW);
+        let (max_stream_data, transmit) = s.max_stream_data(RECV_WINDOW, RECV_WINDOW);
         assert!(!transmit.should_transmit());
         assert_eq!(
             max_stream_data, RECV_WINDOW,
             "stream flow control credit isn't issued after stop"
         );
+    }
+
+    #[test]
+    fn chrome_initial_stream_credit_triggers_window_update() {
+        // Effective stream window 80 MiB with Chrome's 6,291,456-byte initial
+        // credit. Reading 4 MiB is below effective/8 (10 MiB) but above
+        // initial/2 (~3.1 MiB), so a MAX_STREAM_DATA update must be triggered
+        // before the peer exhausts its advertised initial credit.
+        const WINDOW: u64 = 80 * 1024 * 1024;
+        const INITIAL: u64 = 6_291_456;
+        const READ: usize = 4 * 1024 * 1024;
+        let mut s = Recv::new(WINDOW);
+        s.assembler
+            .insert(0, Bytes::from(vec![0u8; READ]), READ)
+            .unwrap();
+        let chunk = s.assembler.read(usize::MAX, true).unwrap();
+        assert_eq!(chunk.bytes.len(), READ);
+        let (_, transmit) = s.max_stream_data(WINDOW, INITIAL);
+        assert!(transmit.should_transmit());
     }
 }

@@ -1367,6 +1367,220 @@ fn data_blocked_retransmit() {
 }
 
 #[test]
+fn chrome_parrot_keeps_initial_tp_but_configured_effective_windows() {
+    let _guard = subscribe();
+    let mut transport = TransportConfig::default();
+    transport.stream_receive_window((9u32 * 1024 * 1024).into());
+    transport.receive_window((18u32 * 1024 * 1024).into());
+    transport.chrome_parrot();
+    let mut client = client_config();
+    client.transport_config(Arc::new(transport));
+    let mut pair = Pair::new(Default::default(), server_config());
+    let (client_ch, server_ch) = pair.connect_with(client);
+
+    // The peer still sees Chrome's fixed initial windows in the transport
+    // parameters, preserving the handshake fingerprint.
+    assert_eq!(
+        pair.server_conn_mut(server_ch)
+            .peer_initial_receive_windows(),
+        (15_728_640, 6_291_456)
+    );
+    // ... while the client's local flow controllers can grow to the configured
+    // maxima, like quic-go's max(config, initial) auto-tuning ceiling.
+    assert_eq!(
+        pair.client_conn_mut(client_ch).local_receive_windows(),
+        (18 * 1024 * 1024, 9 * 1024 * 1024)
+    );
+}
+
+#[test]
+fn chrome_parrot_effective_stream_window_grows_past_initial() {
+    let _guard = subscribe();
+    const MIB: usize = 1024 * 1024;
+    const STREAM_MAX: usize = 9 * MIB;
+
+    let mut transport = TransportConfig::default();
+    transport.stream_receive_window((STREAM_MAX as u32).into());
+    transport.receive_window(((18 * MIB) as u32).into());
+    transport.chrome_parrot();
+    let mut client = client_config();
+    client.transport_config(Arc::new(transport));
+
+    let mut server = server_config();
+    let mut server_transport = TransportConfig::default();
+    // Keep local send buffering out of the way so the peer's flow control is
+    // what limits the server's writes.
+    server_transport.send_window(64 * MIB as u64);
+    server.transport = Arc::new(server_transport);
+    let mut pair = Pair::new(Default::default(), server);
+    let (client_ch, server_ch) = pair.connect_with(client);
+
+    // Client opens the stream (as Hysteria does) and the server writes on it.
+    let s = pair.client_streams(client_ch).open(Dir::Bi).unwrap();
+    pair.client_send(client_ch, s).write(b"req").unwrap();
+    pair.drive();
+    assert_matches!(pair.server_streams(server_ch).accept(Dir::Bi), Some(stream) if stream == s);
+
+    // Fill most of Chrome's initial 6,291,456-byte stream window without reading.
+    let write_until_blocked = |pair: &mut Pair, data: &[u8]| -> usize {
+        let mut written = 0;
+        loop {
+            let remaining = &data[written..];
+            if remaining.is_empty() {
+                break;
+            }
+            match pair.server_send(server_ch, s).write(&remaining[..remaining.len().min(64 * 1024)])
+            {
+                Ok(n) => written += n,
+                Err(WriteError::Blocked) => break,
+                Err(e) => panic!("unexpected write error: {e:?}"),
+            }
+        }
+        written
+    };
+    let first_payload = vec![1u8; 6 * MIB];
+    let initial = write_until_blocked(&mut pair, &first_payload);
+    assert!(
+        initial <= 6_291_456,
+        "server wrote {initial} before client read"
+    );
+    pair.drive();
+
+    // Read 4 MiB so the client sends MAX_STREAM_DATA. With the effective
+    // window this raises the stream limit to 4 MiB + 9 MiB = 13 MiB; a fixed
+    // Chrome window would only raise it to ~10.3 MiB.
+    let mut read = 0usize;
+    while read < 4 * MIB {
+        let remaining = 4 * MIB - read;
+        let mut recv = pair.client_recv(client_ch, s);
+        let mut chunks = recv.read(true).unwrap();
+        let mut got = 0usize;
+        while got < remaining {
+            match chunks.next(remaining - got).unwrap() {
+                Some(chunk) => got += chunk.bytes.len(),
+                None => break,
+            }
+        }
+        let _ = chunks.finalize();
+        assert!(got > 0, "no data available while reading");
+        read += got;
+    }
+    pair.drive();
+
+    // The server can now write well past what the fixed 6,291,456-byte window
+    // would allow (only ~4.3 MiB of additional credit at this point).
+    let second_payload = vec![2u8; 6_500_000];
+    let additional = write_until_blocked(&mut pair, &second_payload);
+    assert!(
+        additional >= 6 * MIB,
+        "server only wrote {additional} additional bytes; effective window did not grow"
+    );
+}
+
+#[test]
+fn chrome_parrot_large_windows_do_not_stall_on_initial_credit() {
+    // With an effective stream window far above Chrome's advertised initial
+    // window, quinn's window-update threshold must account for the smaller
+    // initial credit; otherwise the peer fills the initial 6,291,456 bytes and
+    // stalls forever because the first MAX_STREAM_DATA is never triggered.
+    let _guard = subscribe();
+    const MIB: usize = 1024 * 1024;
+    const STREAM_MAX: u32 = 80 * 1024 * 1024;
+    const CONN_MAX: u32 = 160 * 1024 * 1024;
+
+    let mut transport = TransportConfig::default();
+    transport.stream_receive_window(STREAM_MAX.into());
+    transport.receive_window(CONN_MAX.into());
+    transport.chrome_parrot();
+    let mut client = client_config();
+    client.transport_config(Arc::new(transport));
+
+    let mut server = server_config();
+    let mut server_transport = TransportConfig::default();
+    server_transport.send_window(64 * MIB as u64);
+    server.transport = Arc::new(server_transport);
+    let mut pair = Pair::new(Default::default(), server);
+    let (client_ch, server_ch) = pair.connect_with(client);
+
+    let s = pair.client_streams(client_ch).open(Dir::Bi).unwrap();
+    pair.client_send(client_ch, s).write(b"req").unwrap();
+    pair.drive();
+    assert_matches!(pair.server_streams(server_ch).accept(Dir::Bi), Some(stream) if stream == s);
+
+    const TOTAL: usize = 8 * MIB;
+    let payload = vec![5u8; TOTAL];
+    let mut written = 0usize;
+    let write_until_blocked = |pair: &mut Pair, written: &mut usize| {
+        while *written < TOTAL {
+            let remaining = TOTAL - *written;
+            let n = remaining.min(64 * 1024);
+            match pair
+                .server_send(server_ch, s)
+                .write(&payload[*written..*written + n])
+            {
+                Ok(0) => break,
+                Ok(k) => *written += k,
+                Err(WriteError::Blocked) => break,
+                Err(e) => panic!("unexpected write error: {e:?}"),
+            }
+        }
+    };
+    write_until_blocked(&mut pair, &mut written);
+    // Server is stopped by Chrome's advertised initial 6,291,456-byte window.
+    assert!(
+        written >= 6 * MIB && written < TOTAL,
+        "server wrote {written} before client read"
+    );
+    pair.drive();
+
+    // Client reads everything received so far and sends MAX_STREAM_DATA.
+    let mut read = 0usize;
+    loop {
+        let mut recv = pair.client_recv(client_ch, s);
+        let mut chunks = recv.read(true).unwrap();
+        let mut got = 0usize;
+        loop {
+            match chunks.next(usize::MAX) {
+                Ok(Some(chunk)) => got += chunk.bytes.len(),
+                Ok(None) | Err(ReadError::Blocked) => break,
+                Err(e) => panic!("unexpected read error: {e:?}"),
+            }
+        }
+        let _ = chunks.finalize();
+        read += got;
+        if got == 0 {
+            break;
+        }
+    }
+    assert_eq!(read, written);
+    pair.drive();
+
+    // The first MAX_STREAM_DATA must now have raised the limit far beyond 8 MiB.
+    write_until_blocked(&mut pair, &mut written);
+    assert_eq!(written, TOTAL, "server stalled after the initial stream window");
+    pair.drive();
+
+    while read < TOTAL {
+        let mut recv = pair.client_recv(client_ch, s);
+        let mut chunks = recv.read(true).unwrap();
+        let mut got = 0usize;
+        loop {
+            match chunks.next(usize::MAX) {
+                Ok(Some(chunk)) => got += chunk.bytes.len(),
+                Ok(None) | Err(ReadError::Blocked) => break,
+                Err(e) => panic!("unexpected read error: {e:?}"),
+            }
+        }
+        let _ = chunks.finalize();
+        if got == 0 {
+            break;
+        }
+        read += got;
+    }
+    assert_eq!(read, TOTAL, "client stalled before receiving all data");
+}
+
+#[test]
 fn key_update_simple() {
     let _guard = subscribe();
     let mut pair = Pair::default();

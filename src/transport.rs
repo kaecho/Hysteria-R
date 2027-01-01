@@ -81,6 +81,9 @@ fn transport(
     cfg.stream_receive_window(stream.try_into()?)
         .receive_window(conn.try_into()?);
     if chrome {
+        // ChromeParrot advertises Chrome's fixed initial receive windows in the
+        // transport parameters but keeps the configured maxima as effective
+        // windows, matching quic-go's max(config, initial) auto-tuning ceiling.
         cfg.chrome_parrot();
     }
     Ok(Arc::new(cfg))

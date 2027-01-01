@@ -317,7 +317,7 @@ impl AcmePlan {
             .await
             {
                 Ok((addr, task)) => {
-                    crate::log_info!("acme: HTTP-01 challenge listener on {addr}");
+                    crate::log_info!("acme: HTTP-01 challenge listener", "addr" => addr);
                     tasks.push(task);
                 }
                 Err(error) => return Err(error),
@@ -333,7 +333,7 @@ impl AcmePlan {
             };
             match start_tls_alpn(&plan.listen_host, plan.tls_port, config).await {
                 Ok((addr, task)) => {
-                    crate::log_info!("acme: TLS-ALPN-01 challenge listener on {addr}");
+                    crate::log_info!("acme: TLS-ALPN-01 challenge listener", "addr" => addr);
                     tasks.push(task);
                 }
                 Err(error) => {
@@ -342,7 +342,7 @@ impl AcmePlan {
                 }
             }
         }
-        crate::log_info!("acme: ACME directory {}", plan.directory);
+        crate::log_info!("acme: ACME directory", "directory" => &plan.directory);
 
         let prepared = async {
             fs::create_dir_all(&plan.cache_dir).with_context(|| {
@@ -1008,9 +1008,9 @@ impl AcmeEngine {
         let remaining =
             Duration::from_secs(cert.not_after.saturating_sub(unix_now()).max(0) as u64);
         crate::log_info!(
-            "acme: {what} for {} (expires in {})",
-            self.plan.domains_label(),
-            humantime::format_duration(remaining)
+            format!("acme: {what}"),
+            "domains" => self.plan.domains_label(),
+            "expiresIn" => humantime::format_duration(remaining).to_string()
         );
         self.resolver.set(cert);
     }
@@ -1246,13 +1246,14 @@ impl AcmeEngine {
             match self.acme_http.builder().from_credentials(credentials).await {
                 Ok(account) => {
                     crate::log_info!(
-                        "acme: loaded cached ACME account for {}",
-                        self.plan.directory
+                        "acme: loaded cached ACME account",
+                        "directory" => &self.plan.directory
                     );
                     return Ok(account);
                 }
                 Err(error) => crate::log_warn!(
-                    "acme: cached ACME account is unusable ({error}); creating a new account"
+                    "acme: cached ACME account is unusable; creating a new account",
+                    "error" => format!("{error}")
                 ),
             }
         }
@@ -1264,12 +1265,12 @@ impl AcmeEngine {
         let eab = match &self.plan.eab {
             EabConfig::None => None,
             EabConfig::Explicit { kid, key } => {
-                crate::log_info!("acme: using explicit external account binding (kid {kid})");
+                crate::log_info!("acme: using explicit external account binding", "kid" => kid);
                 Some(ExternalAccountKey::new(kid.clone(), key))
             }
             EabConfig::ZeroSsl { email, endpoint } => {
                 let (kid, key) = fetch_zerossl_eab(&self.provider_http, endpoint, email).await?;
-                crate::log_info!("acme: obtained ZeroSSL EAB credentials (kid {kid})");
+                crate::log_info!("acme: obtained ZeroSSL EAB credentials", "kid" => &kid);
                 Some(ExternalAccountKey::new(kid, &key))
             }
         };
@@ -1292,7 +1293,7 @@ impl AcmeEngine {
             .await
             .context("acme: creating ACME account")?;
         self.write_account_cache(&path, credentials)?;
-        crate::log_info!("acme: created ACME account for {}", self.plan.directory);
+        crate::log_info!("acme: created ACME account", "directory" => &self.plan.directory);
         Ok(account)
     }
 
@@ -1382,8 +1383,8 @@ impl AcmeEngine {
                 }
                 self.write_account_cache(&self.plan.account_cache_path(), credentials)?;
                 crate::log_info!(
-                    "acme: imported legacy ACME account cache for {}",
-                    self.plan.directory
+                    "acme: imported legacy ACME account cache",
+                    "directory" => &self.plan.directory
                 );
                 Ok(Some(account))
             }
@@ -1885,8 +1886,9 @@ async fn renewal_loop(engine: Arc<AcmeEngine>) {
             Ok(()) => continue,
             Err(error) => {
                 crate::log_error!(
-                    "acme: certificate renewal failed for {}: {error:#}",
-                    engine.plan.domains_label()
+                    "acme: certificate renewal failed",
+                    "domains" => engine.plan.domains_label(),
+                    "error" => &error
                 );
                 let remaining = not_after.saturating_sub(unix_now()).max(0) as u64;
                 let retry = (remaining / 2).clamp(30, 600);
@@ -2064,7 +2066,7 @@ async fn serve_http01(listener: TcpListener, lookup: KeyAuthLookup) {
             }
             Err(err) => {
                 errors += 1;
-                crate::log_error!("acme: HTTP-01 accept failed: {err}");
+                crate::log_error!("acme: HTTP-01 accept failed", "error" => err);
                 if errors >= MAX_ACCEPT_ERRORS {
                     crate::log_error!(
                         "acme: HTTP-01 listener stopped after repeated accept failures"
@@ -2112,7 +2114,7 @@ async fn serve_tls_alpn(listener: TcpListener, config: Arc<rustls::ServerConfig>
             }
             Err(err) => {
                 errors += 1;
-                crate::log_error!("acme: TLS-ALPN-01 accept failed: {err}");
+                crate::log_error!("acme: TLS-ALPN-01 accept failed", "error" => err);
                 if errors >= MAX_ACCEPT_ERRORS {
                     crate::log_error!(
                         "acme: TLS-ALPN-01 listener stopped after repeated accept failures"

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 
 pub use crate::bandwidth::Bandwidth;
 pub use crate::transport::Congestion;
@@ -17,33 +17,392 @@ pub use crate::transport::Congestion;
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     // YAML is also a superset of JSON. Do not include values or the source line in errors.
-    serde_yaml_ng::from_slice(&bytes).map_err(|e| {
-        let location = e
+    let value: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&bytes).map_err(|e| config_error(path, &e, true))?;
+    if contains_null(&value) {
+        // Upstream Hysteria decodes with viper/mapstructure, where YAML nulls
+        // (`key: null`, `key: ~`, or a blank `key:`) decode to zero values.
+        // serde either rejects them (bool/struct/Vec) or turns them into the
+        // literal strings "null"/"~", so drop null mapping entries and treat
+        // null sequence items as empty strings, then re-parse the normalized
+        // document. Error locations are omitted because the document was
+        // rewritten; configs without nulls keep their original locations.
+        let normalized = strip_nulls(value);
+        if let Ok(text) = serde_yaml_ng::to_string(&normalized) {
+            return serde_yaml_ng::from_str::<T>(&text).map_err(|e| config_error(path, &e, false));
+        }
+    }
+    serde_yaml_ng::from_slice::<T>(&bytes).map_err(|e| config_error(path, &e, true))
+}
+
+fn contains_null(value: &serde_yaml_ng::Value) -> bool {
+    match value {
+        serde_yaml_ng::Value::Null => true,
+        serde_yaml_ng::Value::Sequence(items) => items.iter().any(contains_null),
+        serde_yaml_ng::Value::Mapping(map) => map.values().any(contains_null),
+        serde_yaml_ng::Value::Tagged(tagged) => contains_null(&tagged.value),
+        _ => false,
+    }
+}
+
+fn strip_nulls(value: serde_yaml_ng::Value) -> serde_yaml_ng::Value {
+    use serde_yaml_ng::{Mapping, Value};
+    match value {
+        Value::Mapping(map) => {
+            let mut out = Mapping::new();
+            for (key, value) in map {
+                if value.is_null() {
+                    continue;
+                }
+                out.insert(strip_nulls(key), strip_nulls(value));
+            }
+            Value::Mapping(out)
+        }
+        Value::Sequence(items) => Value::Sequence(
+            items
+                .into_iter()
+                .map(|item| {
+                    if item.is_null() {
+                        Value::String(String::new())
+                    } else {
+                        strip_nulls(item)
+                    }
+                })
+                .collect(),
+        ),
+        Value::Tagged(tagged) => {
+            let mut tagged = *tagged;
+            tagged.value = strip_nulls(tagged.value);
+            Value::Tagged(Box::new(tagged))
+        }
+        other => other,
+    }
+}
+
+fn config_error(
+    path: &Path,
+    error: &serde_yaml_ng::Error,
+    include_location: bool,
+) -> anyhow::Error {
+    let location = if include_location {
+        error
             .location()
             .map(|p| format!(":{}:{}", p.line(), p.column()))
-            .unwrap_or_default();
-        let message = e.to_string();
-        let field = message
-            .split_once("unknown field `")
-            .and_then(|(_, r)| r.split_once('`'))
-            .filter(|(s, _)| {
-                s.len() <= 64
-                    && s.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            })
-            .map(|(s, _)| format!(" (unsupported field {s})"))
-            .unwrap_or_default();
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let detail = config_error_detail(&error.to_string());
+    if detail.is_empty() {
+        anyhow::anyhow!("invalid configuration at {}{location}", path.display())
+    } else {
         anyhow::anyhow!(
-            "invalid configuration at {}{location}{field}",
+            "invalid configuration at {}{location}: {detail}",
             path.display()
         )
+    }
+}
+
+/// Turn a serde/serde_yaml error into a value-free hint (field names only).
+/// This deliberately never echoes scalar values, which may contain secrets.
+fn config_error_detail(raw: &str) -> String {
+    let message = strip_trailing_location(raw.trim());
+    let (path, body) = split_yaml_path(message);
+
+    if let Some(rest) = body.strip_prefix("unknown field `")
+        && let Some((field, tail)) = rest.split_once('`')
+    {
+        let full = join_path(path, field);
+        let mut detail = format!("unsupported field `{full}`");
+        let expected = expected_names(tail);
+        if let Some(candidate) = closest_field(field, &expected) {
+            detail.push_str(&format!(
+                " (did you mean `{}`?)",
+                join_path(path, candidate)
+            ));
+        }
+        return detail;
+    }
+    if let Some(rest) = body.strip_prefix("missing field `")
+        && let Some((field, _)) = rest.split_once('`')
+    {
+        return format!("missing field `{}`", join_path(path, field));
+    }
+    if let Some(rest) = body.strip_prefix("duplicate field `")
+        && let Some((field, _)) = rest.split_once('`')
+    {
+        return format!("duplicate field `{}`", join_path(path, field));
+    }
+    // serde_yaml_ng's Value parser reports duplicate keys in this form.
+    if let Some(rest) = body.strip_prefix("duplicate entry with key \"")
+        && let Some((field, _)) = rest.split_once('"')
+    {
+        return format!("duplicate field `{}`", join_path(path, field));
+    }
+    for prefix in ["invalid type: ", "invalid value: "] {
+        if let Some(rest) = body.strip_prefix(prefix) {
+            let detail = if let Some((actual, expected)) = rest.split_once(", expected ") {
+                let actual = strip_quoted_segments(actual);
+                if actual.is_empty() {
+                    format!("{prefix}{expected}")
+                } else {
+                    format!("{prefix}{actual}, expected {expected}")
+                }
+            } else {
+                format!("{prefix}{}", strip_quoted_segments(rest))
+            };
+            return with_path(path, detail);
+        }
+    }
+    if let Some(rest) = body.strip_prefix("unknown variant `")
+        && let Some((_, tail)) = rest.split_once('`')
+    {
+        // Never echo the user-supplied variant value.
+        let expected = expected_names(tail);
+        let detail = if expected.is_empty() {
+            "unsupported value".to_owned()
+        } else {
+            format!(
+                "unsupported value (expected {})",
+                expected
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        return with_path(path, detail);
+    }
+    with_path(path, strip_quoted_segments(body))
+}
+
+fn with_path(path: &str, detail: String) -> String {
+    if path.is_empty() || detail.is_empty() {
+        detail
+    } else {
+        format!("{path}: {detail}")
+    }
+}
+
+/// Remove a trailing ` at line N column M` suffix added by serde_yaml_ng.
+fn strip_trailing_location(message: &str) -> &str {
+    if let Some((prefix, suffix)) = message.rsplit_once(" at line ")
+        && let Some((line, column)) = suffix.split_once(" column ")
+        && !line.is_empty()
+        && !column.is_empty()
+        && line.bytes().all(|b| b.is_ascii_digit())
+        && column.bytes().all(|b| b.is_ascii_digit())
+    {
+        return prefix.trim_end();
+    }
+    message
+}
+
+/// Split the `sniff: ` path prefix serde_yaml_ng puts in front of errors.
+fn split_yaml_path(message: &str) -> (&str, &str) {
+    if let Some((prefix, rest)) = message.split_once(": ")
+        && !prefix.is_empty()
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-[]?".contains(c))
+        && [
+            "unknown field `",
+            "missing field `",
+            "duplicate field `",
+            "invalid type: ",
+            "invalid value: ",
+            "unknown variant `",
+            "data did not match",
+            "expected ",
+        ]
+        .iter()
+        .any(|start| rest.starts_with(start))
+    {
+        return (prefix, rest);
+    }
+    ("", message)
+}
+
+fn join_path(path: &str, field: &str) -> String {
+    if path.is_empty() {
+        field.to_owned()
+    } else {
+        format!("{path}.{field}")
+    }
+}
+
+/// Extract backtick-quoted field names from a serde `expected ...` clause.
+fn expected_names(tail: &str) -> Vec<&str> {
+    let Some((_, expected)) = tail.split_once("expected ") else {
+        return Vec::new();
+    };
+    let expected = expected.strip_prefix("one of ").unwrap_or(expected);
+    expected
+        .split('`')
+        .enumerate()
+        .filter_map(|(i, part)| (i % 2 == 1 && !part.is_empty()).then_some(part))
+        .collect()
+}
+
+fn normalize_field_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            current[j + 1] = (prev[j + 1] + 1).min(current[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut current);
+    }
+    prev[b.len()]
+}
+
+fn closest_field<'a>(field: &str, expected: &[&'a str]) -> Option<&'a str> {
+    let target = normalize_field_name(field);
+    let mut best: Option<(&str, usize)> = None;
+    for &candidate in expected {
+        let distance = edit_distance(&target, &normalize_field_name(candidate));
+        let limit = if candidate.len() >= 4 { 2 } else { 1 };
+        if distance <= limit && best.is_none_or(|(_, best_distance)| distance < best_distance) {
+            best = Some((candidate, distance));
+        }
+    }
+    best.map(|(candidate, _)| candidate)
+}
+
+/// Remove quoted/backticked scalar values so error hints never leak secrets.
+fn strip_quoted_segments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    for ch in text.chars() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                }
+            }
+            None if ch == '"' || ch == '`' => quote = Some(ch),
+            None => out.push(ch),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn lowercase_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(value.trim().to_ascii_lowercase())
+}
+
+fn auth_kind<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = lowercase_string(deserializer)?;
+    Ok(match value.as_str() {
+        // Upstream accepts these aliases (case-insensitively).
+        "cmd" => "command".to_owned(),
+        "https" => "http".to_owned(),
+        _ => value,
+    })
+}
+
+fn obfs_kind<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = lowercase_string(deserializer)?;
+    Ok(if value.is_empty() {
+        "plain".to_owned()
+    } else {
+        value
+    })
+}
+
+fn plain_kind() -> String {
+    "plain".to_owned()
+}
+
+fn congestion_kind<'de, D>(deserializer: D) -> Result<Congestion, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = lowercase_string(deserializer)?;
+    match value.as_str() {
+        "" | "bbr" => Ok(Congestion::Bbr),
+        "reno" => Ok(Congestion::Reno),
+        _ => Err(serde::de::Error::custom(
+            "unsupported congestion type (expected bbr or reno)",
+        )),
+    }
+}
+
+fn nonzero_u16<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<u16>::deserialize(deserializer)?.filter(|&value| value != 0))
+}
+
+fn nonzero_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<u32>::deserialize(deserializer)?.filter(|&value| value != 0))
+}
+
+fn nonzero_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<u64>::deserialize(deserializer)?.filter(|&value| value != 0))
+}
+
+/// Upstream treats a zero duration as "use the default". Accept bare `0`
+/// (YAML integer zero) in addition to `0s`/`0ms`.
+pub(crate) fn duration_or_zero(value: &str) -> Result<Duration, humantime::DurationError> {
+    if value.trim() == "0" {
+        Ok(Duration::ZERO)
+    } else {
+        humantime::parse_duration(value)
+    }
+}
+
+/// Upstream treats a zero duration as "use the default".
+fn zero_duration_as_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(match raw {
+        Some(text) => match duration_or_zero(&text) {
+            Ok(duration) if duration.is_zero() => None,
+            _ => Some(text),
+        },
+        None => None,
     })
 }
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Obfs {
-    #[serde(rename = "type")]
+    #[serde(
+        default = "plain_kind",
+        rename = "type",
+        deserialize_with = "obfs_kind"
+    )]
     pub kind: String,
     #[serde(default)]
     pub salamander: Option<Salamander>,
@@ -66,6 +425,7 @@ pub struct Gecko {
 impl Obfs {
     pub fn validate(&self) -> Result<()> {
         match self.kind.as_str() {
+            "" | "plain" => {}
             "salamander" => {
                 let cfg = self
                     .salamander
@@ -83,7 +443,6 @@ impl Obfs {
                     "invalid Gecko packet size range"
                 );
             }
-            "plain" => {}
             _ => bail!("unsupported obfs type"),
         }
         Ok(())
@@ -142,7 +501,7 @@ pub struct ClientConfig {
 #[derive(Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Transport {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "lowercase_string")]
     pub kind: String,
     pub udp: TransportUdp,
 }
@@ -197,9 +556,10 @@ pub struct ClientTls {
 #[derive(Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct CongestionConfig {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "congestion_kind")]
     pub kind: Congestion,
     /// BBR variant: `standard` (default), `conservative` or `aggressive`.
+    #[serde(deserialize_with = "lowercase_string")]
     pub bbr_profile: String,
 }
 
@@ -210,10 +570,17 @@ pub struct Quic {
     pub keep_alive_period: Option<String>,
     #[serde(rename = "disablePathMTUDiscovery")]
     pub disable_path_mtu_discovery: bool,
+    /// Zero means the default (1024), matching upstream.
+    #[serde(deserialize_with = "nonzero_u32")]
     pub max_incoming_streams: Option<u32>,
+    /// Zero values mean the defaults (8 MiB stream / 20 MiB connection), matching upstream.
+    #[serde(deserialize_with = "nonzero_u64")]
     pub init_stream_receive_window: Option<u64>,
+    #[serde(deserialize_with = "nonzero_u64")]
     pub max_stream_receive_window: Option<u64>,
+    #[serde(deserialize_with = "nonzero_u64")]
     pub init_conn_receive_window: Option<u64>,
+    #[serde(deserialize_with = "nonzero_u64")]
     pub max_conn_receive_window: Option<u64>,
     /// Client-only: disable the default Chrome-like QUIC fingerprint.
     pub disable_chrome_parrot: bool,
@@ -244,8 +611,11 @@ pub struct Mimic {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Realm {
     pub stun_servers: Vec<String>,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub stun_timeout: Option<String>,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub punch_timeout: Option<String>,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub heartbeat_interval: Option<String>,
     pub insecure: bool,
     pub ip_mode: String,
@@ -256,7 +626,9 @@ pub struct Realm {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct PortMapping {
     pub enabled: bool,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub timeout: Option<String>,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub lifetime: Option<String>,
 }
 
@@ -265,6 +637,7 @@ pub struct PortMapping {
 pub struct Tun {
     pub name: String,
     pub mtu: Option<u32>,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub timeout: Option<String>,
     pub address: TunAddress,
     pub route: Option<TunRoute>,
@@ -301,6 +674,7 @@ pub struct Resolver {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct ResolverTcp {
     pub addr: String,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub timeout: Option<String>,
 }
 
@@ -308,6 +682,7 @@ pub struct ResolverTcp {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct ResolverUdp {
     pub addr: String,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub timeout: Option<String>,
 }
 
@@ -315,6 +690,7 @@ pub struct ResolverUdp {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct ResolverTls {
     pub addr: String,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub timeout: Option<String>,
     pub sni: String,
     pub insecure: bool,
@@ -324,6 +700,7 @@ pub struct ResolverTls {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct ResolverHttps {
     pub addr: String,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub timeout: Option<String>,
     pub sni: String,
     pub insecure: bool,
@@ -450,9 +827,9 @@ pub struct Acme {
     pub disable_http: bool,
     #[serde(rename = "disableTLSALPN")]
     pub disable_tls_alpn: bool,
-    #[serde(rename = "altHTTPPort")]
+    #[serde(rename = "altHTTPPort", deserialize_with = "nonzero_u16")]
     pub alt_http_port: Option<u16>,
-    #[serde(rename = "altTLSALPNPort")]
+    #[serde(rename = "altTLSALPNPort", deserialize_with = "nonzero_u16")]
     pub alt_tls_alpn_port: Option<u16>,
     /// Skip ACME directory certificate verification (for private test CAs).
     pub insecure: bool,
@@ -483,12 +860,16 @@ pub struct ServerEch {
 #[derive(Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct AcmeHttp {
+    /// Zero means the default (80), matching upstream.
+    #[serde(deserialize_with = "nonzero_u16")]
     pub alt_port: Option<u16>,
 }
 
 #[derive(Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct AcmeTls {
+    /// Zero means the default (443), matching upstream.
+    #[serde(deserialize_with = "nonzero_u16")]
     pub alt_port: Option<u16>,
 }
 
@@ -500,14 +881,14 @@ pub struct ServerTls {
     #[serde(rename = "clientCA")]
     pub client_ca: Option<PathBuf>,
     /// `dns-san` (default), `strict` or `disable`.
-    #[serde(rename = "sniGuard")]
+    #[serde(rename = "sniGuard", deserialize_with = "lowercase_string")]
     pub sni_guard: String,
 }
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Auth {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "auth_kind")]
     pub kind: String,
     pub password: String,
     pub userpass: BTreeMap<String, String>,
@@ -531,6 +912,7 @@ pub struct Acl {
     pub rules_file: Option<PathBuf>,
     pub geoip: Option<PathBuf>,
     pub geosite: Option<PathBuf>,
+    #[serde(deserialize_with = "zero_duration_as_none")]
     pub geo_update_interval: Option<String>,
 }
 
@@ -582,6 +964,8 @@ pub struct MasqueradeProxy {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StaticPage {
     pub content: String,
+    /// Zero means the default (200), matching upstream.
+    #[serde(default, deserialize_with = "nonzero_u16")]
     pub status_code: Option<u16>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
@@ -604,9 +988,13 @@ pub(crate) fn listen_addr(value: &str) -> Result<SocketAddr> {
 
 pub(crate) fn seconds(value: Option<&str>, default: u64, min: u64, max: u64) -> Result<Duration> {
     let d = value
-        .map(humantime::parse_duration)
+        .map(duration_or_zero)
         .transpose()?
         .unwrap_or(Duration::from_secs(default));
+    // Upstream treats a zero duration as "use the default".
+    if d.is_zero() {
+        return Ok(Duration::from_secs(default));
+    }
     ensure!(
         (Duration::from_secs(min)..=Duration::from_secs(max)).contains(&d),
         "timeout must be between {min}s and {max}s"
@@ -739,27 +1127,46 @@ pub(crate) fn parse_ports(spec: &str) -> Result<Vec<u16>> {
 }
 
 fn hop_range(udp: &TransportUdp) -> Result<Option<(Duration, Duration)>> {
-    let parse = |value: &str| -> Result<Duration> {
-        let duration = humantime::parse_duration(value)?;
+    // Upstream treats a zero interval as unset and only requires at least 5s.
+    let parse = |value: &str| -> Result<Option<Duration>> {
+        let duration = duration_or_zero(value)?;
+        if duration.is_zero() {
+            return Ok(None);
+        }
         ensure!(
-            (Duration::from_secs(5)..=Duration::from_secs(3600)).contains(&duration),
-            "hop interval must be between 5s and 3600s"
+            duration >= Duration::from_secs(5),
+            "hop interval must be at least 5s"
         );
-        Ok(duration)
+        Ok(Some(duration))
     };
-    if let Some(single) = &udp.hop_interval {
+    let single = udp
+        .hop_interval
+        .as_deref()
+        .map(parse)
+        .transpose()?
+        .flatten();
+    let min = udp
+        .min_hop_interval
+        .as_deref()
+        .map(parse)
+        .transpose()?
+        .flatten();
+    let max = udp
+        .max_hop_interval
+        .as_deref()
+        .map(parse)
+        .transpose()?
+        .flatten();
+    if let Some(single) = single {
         ensure!(
-            udp.min_hop_interval.is_none() && udp.max_hop_interval.is_none(),
+            min.is_none() && max.is_none(),
             "hopInterval cannot be used together with minHopInterval or maxHopInterval"
         );
-        let duration = parse(single)?;
-        return Ok(Some((duration, duration)));
+        return Ok(Some((single, single)));
     }
-    match (&udp.min_hop_interval, &udp.max_hop_interval) {
+    match (min, max) {
         (None, None) => Ok(None),
         (Some(min), Some(max)) => {
-            let min = parse(min)?;
-            let max = parse(max)?;
             ensure!(
                 min <= max,
                 "minHopInterval must not be greater than maxHopInterval"
@@ -979,9 +1386,10 @@ impl ClientConfig {
                     "obfs-password" => password = Some(v.into_owned()),
                     "sni" => self.tls.sni = v.into_owned(),
                     "insecure" => {
-                        self.tls.insecure = match v.as_ref() {
-                            "1" | "true" => true,
-                            "0" | "false" => false,
+                        // Match Go's strconv.ParseBool (upstream accepts all of these).
+                        self.tls.insecure = match v.to_ascii_lowercase().as_str() {
+                            "1" | "t" | "true" => true,
+                            "0" | "f" | "false" => false,
                             _ => bail!("invalid insecure value"),
                         }
                     }
@@ -990,31 +1398,41 @@ impl ClientConfig {
                     _ => bail!("unsupported Hysteria URI parameter"),
                 }
             }
-            if kind.is_some() || password.is_some() {
-                let kind = kind.context("missing obfs type")?;
-                let password = password.context("missing obfs-password")?;
-                self.obfs = Some(match kind.as_str() {
-                    "salamander" => Obfs {
-                        kind,
-                        salamander: Some(Salamander { password }),
-                        gecko: None,
-                    },
-                    "gecko" => Obfs {
-                        kind,
-                        salamander: None,
-                        gecko: Some(Gecko {
-                            password,
-                            min_packet_size: None,
-                            max_packet_size: None,
-                        }),
-                    },
-                    "plain" => Obfs {
-                        kind,
-                        salamander: None,
-                        gecko: None,
-                    },
+            if let Some(kind) = kind {
+                let kind = kind.trim().to_ascii_lowercase();
+                match kind.as_str() {
+                    // Upstream treats an empty obfs type as plain and does not
+                    // require obfs-password for plain obfuscation.
+                    "" | "plain" => {
+                        self.obfs = Some(Obfs {
+                            kind: "plain".into(),
+                            salamander: None,
+                            gecko: None,
+                        });
+                    }
+                    "salamander" | "gecko" => {
+                        let password = password.context("missing obfs-password")?;
+                        self.obfs = Some(match kind.as_str() {
+                            "salamander" => Obfs {
+                                kind,
+                                salamander: Some(Salamander { password }),
+                                gecko: None,
+                            },
+                            _ => Obfs {
+                                kind,
+                                salamander: None,
+                                gecko: Some(Gecko {
+                                    password,
+                                    min_packet_size: None,
+                                    max_packet_size: None,
+                                }),
+                            },
+                        });
+                    }
                     _ => bail!("unsupported obfs type"),
-                });
+                }
+            } else if password.is_some() {
+                bail!("missing obfs type");
             }
         }
         if let Some(obfs) = &self.obfs {

@@ -211,16 +211,45 @@ impl Assembler {
         // buffered data. The constants are chosen somewhat arbitrarily and try to
         // balance between defragmentation overhead and over-allocation.
         let threshold = 32768.max(buffered * 3 / 2);
-        // Small gapped frames hold over-allocation below the threshold, so bound the count too.
+        let mut compacted = false;
         if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
             self.defragment();
-            // ngtcp2 uses a threshold of 4000 -- try to be a little more conservative?
-            if self.data.len() > MAX_CHUNKS {
+            compacted = true;
+        }
+        // Small gapped frames hold over-allocation below the threshold, so bound
+        // the count too. Allow a little slack before compacting so a stream at
+        // the limit does not compact on every frame; compact before rejecting so
+        // contiguous data is coalesced rather than rejected at the boundary.
+        let buffered = if compacted {
+            self.buffered.min((self.end - self.bytes_read) as usize)
+        } else {
+            buffered
+        };
+        let allowed = self.max_chunks(buffered);
+        if compacted {
+            if self.data.len() > allowed {
+                return Err(TooManyChunks);
+            }
+        } else if self.data.len() > allowed + COMPACT_SLACK {
+            self.defragment();
+            let buffered = self.buffered.min((self.end - self.bytes_read) as usize);
+            if self.data.len() > self.max_chunks(buffered) {
                 return Err(TooManyChunks);
             }
         }
 
         Ok(())
+    }
+
+    /// Maximum number of buffered chunks allowed for `buffered` retained bytes
+    ///
+    /// Full-size loss fragments may use the quic-go-compatible `MAX_CHUNKS`
+    /// ceiling; streams with tiny chunks (average below `MIN_CHUNK_AVERAGE`) are
+    /// held to `BASE_MAX_CHUNKS` so a tiny-gap flood cannot pin memory. Callers
+    /// pass the unique-bytes upper bound, not raw `self.buffered`, so duplicate
+    /// frames cannot inflate the allowance.
+    fn max_chunks(&self, buffered: usize) -> usize {
+        (buffered / MIN_CHUNK_AVERAGE).clamp(BASE_MAX_CHUNKS, MAX_CHUNKS)
     }
 
     /// Number of bytes consumed by the application
@@ -354,11 +383,28 @@ pub struct IllegalOrderedRead;
 #[derive(Debug)]
 pub(crate) struct TooManyChunks;
 
-/// Bound on the number of distinct spans kept for a stream
+/// Absolute bound on the number of distinct spans kept for a stream
 ///
-/// Independent of how much memory those spans over-allocate. A frame is rejected only
-/// if compaction cannot get the count back down to this.
-const MAX_CHUNKS: usize = 1024;
+/// Matches quic-go's `MaxStreamFrameSorterGaps` (`internal/protocol/params.go`,
+/// 20,000): a lossy path can leave thousands of gaps in a large receive window,
+/// and rejecting earlier tears down connections that the official implementation
+/// recovers from. A frame is rejected only if compaction cannot get the count
+/// back down to the bound.
+const MAX_CHUNKS: usize = 20_000;
+
+/// Chunk-count bound for streams whose chunks are too small to justify `MAX_CHUNKS`
+///
+/// See [`MIN_CHUNK_AVERAGE`]. This keeps the original 1024-chunk bound for a
+/// flood of tiny gapped frames, which pins heap metadata and packet allocations
+/// without consuming much flow-control credit.
+const BASE_MAX_CHUNKS: usize = 1024;
+
+/// Minimum average retained bytes per chunk needed to exceed `BASE_MAX_CHUNKS`
+///
+/// Loss fragmentation keeps full-size frames (hundreds of bytes each), so the
+/// higher `MAX_CHUNKS` ceiling applies. Below this average, `insert` falls back
+/// to `BASE_MAX_CHUNKS`.
+const MIN_CHUNK_AVERAGE: usize = 128;
 
 /// Minimum size of a defragmented chunk that is retained without coalescing.
 ///
@@ -368,9 +414,17 @@ const MIN_RETAINED_CHUNK_SIZE: usize = 128;
 
 /// Chunk count past which `insert` compacts before deciding whether to reject
 ///
-/// Above `MAX_CHUNKS` so a flood of mergeable frames cannot force a defragmentation
-/// per frame.
-const COMPACT_THRESHOLD: usize = 2 * MAX_CHUNKS;
+/// Kept at `MAX_CHUNKS` so genuinely gapped data is not compacted on every
+/// frame; contiguous data is also compacted on demand before any rejection.
+const COMPACT_THRESHOLD: usize = MAX_CHUNKS;
+
+/// Headroom above the active chunk bound before `insert` compacts
+///
+/// Duplicate or overlapping frames can push the count a little past the bound
+/// without adding gaps; compacting immediately on every such frame would make a
+/// duplicate flood quadratic. Compaction runs once this slack is exceeded and
+/// still rejects if the count remains above the bound.
+const COMPACT_SLACK: usize = 256;
 
 #[cfg(test)]
 mod test {
@@ -760,29 +814,132 @@ mod test {
 
     #[test]
     fn bounded_chunks_duplicate_flood() {
-        // Duplicates against a stream already at the cap. Ordered mode does not dedup,
-        // so each one pushes a chunk; they must not be rejected, or compact every frame.
+        // Duplicates against a stream already at the tiny-chunk cap. Ordered mode does not
+        // dedup, so each one pushes a chunk; they must not be rejected, or compact every frame.
         let mut x = Assembler::new();
         // Withhold offset 0 so nothing can be drained.
-        for i in 0..MAX_CHUNKS as u64 {
+        for i in 0..BASE_MAX_CHUNKS as u64 {
             x.insert(1 + i * 4, Bytes::from_static(b"abc"), 3).unwrap();
         }
         let mut max_len = x.data.len();
-        for _ in 0..(3 * MAX_CHUNKS) {
+        for _ in 0..(3 * BASE_MAX_CHUNKS) {
             x.insert(1, Bytes::from_static(b"abc"), 3)
                 .expect("duplicate flood must not be rejected");
             max_len = max_len.max(x.data.len());
             assert!(
-                x.data.len() <= COMPACT_THRESHOLD + 1,
+                x.data.len() <= BASE_MAX_CHUNKS + COMPACT_SLACK + 1,
                 "chunk count {} exceeded the bound",
                 x.data.len()
             );
         }
-        // Compacting on every frame would pin the count at `MAX_CHUNKS`.
+        // Compacting on every frame would pin the count at `BASE_MAX_CHUNKS`.
         assert!(
-            max_len > MAX_CHUNKS,
+            max_len > BASE_MAX_CHUNKS,
             "buffer compacted on every frame (max observed len {max_len})"
         );
+    }
+
+    #[test]
+    fn duplicate_frames_do_not_inflate_chunk_allowance() {
+        // Duplicate 128-byte frames raise `self.buffered` without raising the
+        // unique-byte upper bound, so they must not buy a higher chunk ceiling.
+        const FRAME: usize = 128;
+        let data = Bytes::from(vec![0u8; FRAME]);
+        let mut x = Assembler::new();
+        for i in 0..BASE_MAX_CHUNKS as u64 {
+            x.insert(1 + i * (FRAME as u64 + 1), data.clone(), FRAME)
+                .unwrap();
+        }
+        let mut max_len = x.data.len();
+        for _ in 0..(2 * BASE_MAX_CHUNKS) {
+            x.insert(1, data.clone(), FRAME)
+                .expect("duplicate frames must not be rejected");
+            max_len = max_len.max(x.data.len());
+        }
+        // The ceiling is the unique-byte average (~1032 chunks) plus slack, not
+        // the 20,000-chunk ceiling that raw `buffered` would have unlocked.
+        assert!(
+            max_len <= BASE_MAX_CHUNKS + COMPACT_SLACK + 16,
+            "duplicate frames inflated chunk allowance: {max_len}"
+        );
+    }
+
+    #[test]
+    fn realistic_loss_gaps_are_accepted() {
+        // ~50% loss on full-size frames in a 6 MiB receive window leaves a couple of
+        // thousand gaps. quinn used to reject this at 1024 chunks; quic-go tolerates
+        // up to 20,000 gaps, and so should we.
+        const FRAME: usize = 1400;
+        let data = Bytes::from(vec![7u8; FRAME]);
+        let mut x = Assembler::new();
+        for i in 0..2250u64 {
+            x.insert(i * 2 * FRAME as u64, data.clone(), FRAME)
+                .expect("realistic loss pattern must be accepted");
+        }
+        assert!(x.data.len() > BASE_MAX_CHUNKS);
+        // The prefix before the first gap is readable and intact.
+        let chunk = x.read(usize::MAX, true).unwrap();
+        assert_eq!(chunk.offset, 0);
+        assert_eq!(chunk.bytes.len(), FRAME);
+        assert_eq!(chunk.bytes[0], 7);
+    }
+
+    #[test]
+    fn genuine_gaps_accepted_up_to_quic_go_ceiling() {
+        // 256-byte frames separated by equal gaps keep the average chunk size well
+        // above MIN_CHUNK_AVERAGE, so the full 20,000-gap ceiling applies.
+        const FRAME: usize = 256;
+        let data = Bytes::from(vec![0u8; FRAME]);
+        let mut x = Assembler::new();
+        for i in 0..MAX_CHUNKS as u64 {
+            x.insert(i * 2 * FRAME as u64, data.clone(), FRAME)
+                .unwrap();
+        }
+        assert_eq!(x.data.len(), MAX_CHUNKS);
+        let result = x.insert(MAX_CHUNKS as u64 * 2 * FRAME as u64, data, FRAME);
+        assert_matches!(result, Err(TooManyChunks));
+    }
+
+    #[test]
+    fn tiny_gapped_frames_still_bounded() {
+        // One-byte gapped frames must not be able to use the higher loss ceiling:
+        // they pin heap metadata and packet allocations per byte of flow control.
+        let mut x = Assembler::new();
+        // Withhold offset 0 so an ordered reader can never drain anything.
+        let mut offset = 1u64;
+        let mut result = Ok(());
+        for _ in 0..(4 * MAX_CHUNKS) {
+            result = x.insert(offset, Bytes::from_static(b"x"), 1);
+            if result.is_err() {
+                break;
+            }
+            offset += 2; // 1 data byte, 1 byte gap
+        }
+        assert_matches!(result, Err(TooManyChunks));
+        assert!(
+            x.data.len() <= BASE_MAX_CHUNKS + COMPACT_SLACK + 1,
+            "chunk count {} exceeded the tiny-chunk bound",
+            x.data.len()
+        );
+    }
+
+    #[test]
+    fn contiguous_medium_chunks_coalesce_instead_of_rejecting() {
+        // Contiguous 200-byte frames exceed BASE_MAX_CHUNKS in count but carry
+        // enough bytes per chunk that compaction must merge them rather than reject.
+        const FRAME: usize = 200;
+        let data = Bytes::from(vec![0u8; FRAME]);
+        let mut x = Assembler::new();
+        let count = MAX_CHUNKS as u64 + 16;
+        for i in 0..count {
+            x.insert(i * FRAME as u64, data.clone(), FRAME)
+                .expect("contiguous data must be coalesced, not rejected");
+        }
+        let mut total = 0usize;
+        while let Some(chunk) = x.read(usize::MAX, true) {
+            total += chunk.bytes.len();
+        }
+        assert_eq!(total, count as usize * FRAME);
     }
 
     fn next_unordered(x: &mut Assembler) -> Chunk {

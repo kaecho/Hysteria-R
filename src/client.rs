@@ -6,7 +6,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context as TaskContext, Poll},
     time::Duration,
@@ -41,6 +41,8 @@ struct Inner {
     /// Mimic child process, when `mimic.enabled` is set.
     _mimic: Option<MimicInstance>,
     current: Mutex<Option<Arc<Session>>>,
+    /// Successful connection count, reported in `connected to server`.
+    connects: AtomicU64,
 }
 
 pub(crate) struct Session {
@@ -104,6 +106,7 @@ impl Client {
             realm_addr,
             _mimic: mimic,
             current: Mutex::new(None),
+            connects: AtomicU64::new(0),
         }));
         if !client.0.cfg.lazy {
             client.session().await?;
@@ -135,7 +138,6 @@ impl Client {
                 )
                 .context("realm QUIC endpoint setup failed")?;
                 endpoint.set_default_client_config(self.crypto());
-                crate::log_debug!("[realm] client QUIC connect peer={}", prepared.peer_addr);
                 let conn = match timeout(
                     CONNECT_TIMEOUT,
                     endpoint.connect(prepared.peer_addr, &cfg.tls.sni)?,
@@ -246,11 +248,22 @@ impl Client {
     ) -> Result<Arc<Session>> {
         let cfg = &self.0.cfg;
         let secret = http::HeaderValue::from_bytes(cfg.auth.as_bytes())?;
-        let (mut driver, sender, udp_enabled, pacer) = timeout(
+        let (mut driver, sender, udp_enabled, pacer, tx) = timeout(
             CONNECT_TIMEOUT,
             auth::login(&conn, secret, cfg.require_udp, cfg.bandwidth),
         )
         .await??;
+        let count = self.0.connects.fetch_add(1, Ordering::Relaxed) + 1;
+        // Dual-stack realm sockets report IPv4 peers as IPv4-mapped IPv6; show
+        // the same plain address upstream Hysteria logs.
+        let peer = crate::realm::unmap_addr(conn.remote_address());
+        crate::log_info!(
+            "connected to server",
+            "addr" => peer,
+            "udpEnabled" => udp_enabled,
+            "tx" => tx,
+            "count" => count
+        );
         let mut drivers = JoinSet::new();
         let c = conn.clone();
         drivers.spawn(async move {
@@ -333,7 +346,9 @@ impl Client {
         let mut addresses = Vec::new();
         for f in &cfg.tcp_forwarding {
             let listener = TcpListener::bind(listen_addr(&f.listen)?).await?;
-            addresses.push(listener.local_addr()?);
+            let bound = listener.local_addr()?;
+            addresses.push(bound);
+            crate::log_info!("TCP forwarding listening", "addr" => bound, "remote" => &f.remote);
             let client = self.clone();
             let remote = f.remote.clone();
             listeners.spawn(async move { crate::tcp::forward(client, listener, remote).await });
@@ -348,7 +363,9 @@ impl Client {
                 addr.set_port(tcp.port());
             }
             let socket = UdpSocket::bind(addr).await?;
-            addresses.push(socket.local_addr()?);
+            let bound = socket.local_addr()?;
+            addresses.push(bound);
+            crate::log_info!("UDP forwarding listening", "addr" => bound, "remote" => &f.remote);
             let idle = seconds(f.timeout.as_deref(), 60, 1, 86400)?;
             let client = self.clone();
             let remote = f.remote.clone();
@@ -368,11 +385,21 @@ impl Client {
         }
         for (addr, socks, http) in proxies {
             let listener = TcpListener::bind(addr).await?;
-            addresses.push(listener.local_addr()?);
+            let bound = listener.local_addr()?;
+            addresses.push(bound);
+            if socks.is_some() {
+                crate::log_info!("SOCKS5 server listening", "addr" => bound);
+            }
+            if http.is_some() {
+                crate::log_info!("HTTP proxy server listening", "addr" => bound);
+            }
             listeners.spawn(proxy::serve(listener, self.clone(), socks, http));
         }
         let transparent = crate::transparent::bind(self.clone(), cfg)?;
         addresses.extend_from_slice(transparent.addresses());
+        for (kind, bound) in transparent.named_addresses() {
+            crate::log_info!(format!("{kind} listening"), "addr" => *bound);
+        }
         if !transparent.is_empty() {
             listeners.spawn(async move { transparent.run().await });
         }
@@ -386,12 +413,6 @@ impl Client {
             !addresses.is_empty() || tun_name.is_some(),
             "no client listeners configured"
         );
-        for address in addresses {
-            eprintln!("client ready {address}");
-        }
-        if let Some(name) = tun_name {
-            eprintln!("client ready tun:{name}");
-        }
         match listeners.join_next().await {
             Some(result) => result?,
             None => bail!("no listeners"),

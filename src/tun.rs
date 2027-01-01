@@ -139,7 +139,7 @@ async fn run_inner(
     let ipv6 = device::ipv6_supported();
     if !ipv6 {
         crate::log_warn!(
-            "TUN: IPv6 is not supported, enabled, or configured on this platform; creating TUN without IPv6"
+            "IPv6 is not supported or enabled on this system, TUN device is created without IPv6 support"
         );
     }
 
@@ -155,7 +155,7 @@ async fn run_inner(
     // error returns and when this future is cancelled.
     let _guard = route::activate(&if_name, &config, ipv6)?;
 
-    eprintln!("TUN listening on {if_name}");
+    crate::log_info!("TUN listening", "interface" => &if_name);
 
     match tasks.join_next().await {
         Some(Ok(Ok(()))) => Ok(()),

@@ -516,7 +516,7 @@ mod linux {
     ) -> impl FnOnce() + Send + 'static {
         move || {
             if let Err(e) = run_args(runner.as_ref(), name, &args) {
-                crate::log_warn!("firewall cleanup: {e}");
+                crate::log_warn!("firewall cleanup failed", "error" => &e);
             }
         }
     }
@@ -545,7 +545,7 @@ mod linux {
                 chain.clone(),
             ];
             if let Err(e) = run_args(runner.as_ref(), bin, &delete) {
-                crate::log_warn!("firewall cleanup: {e}");
+                crate::log_warn!("firewall cleanup failed", "error" => &e);
             }
         }
     }

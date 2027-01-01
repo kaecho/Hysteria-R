@@ -19,19 +19,66 @@ struct Lab {
     _server: Child,
 }
 
-async fn start(mut cmd: Command, role: &str) -> Result<(Child, SocketAddr)> {
+/// Parse a log line in either the console or JSON format, returning the
+/// message and the structured fields.
+fn parse_log_line(line: &str) -> (String, serde_json::Value) {
+    if line.starts_with('{')
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(line)
+    {
+        let msg = value["msg"].as_str().unwrap_or("").to_owned();
+        return (msg, value);
+    }
+    let mut parts = line.splitn(4, '\t');
+    let _time = parts.next();
+    let _level = parts.next();
+    let msg = parts.next().unwrap_or("").to_owned();
+    let fields = parts
+        .next()
+        .and_then(|fields| serde_json::from_str(fields).ok())
+        .unwrap_or(serde_json::Value::Null);
+    (msg, fields)
+}
+
+async fn start(cmd: Command, role: &str) -> Result<(Child, SocketAddr)> {
+    start_expect(cmd, role, 1).await
+}
+
+/// Spawn a child and wait until it reports readiness. For servers this is
+/// `server up and running`; for clients it waits for `listeners` listener
+/// records (`SOCKS5 server listening`, `TCP forwarding listening`, ...).
+async fn start_expect(
+    mut cmd: Command,
+    role: &str,
+    listeners: usize,
+) -> Result<(Child, SocketAddr)> {
     let mut child = cmd.kill_on_drop(true).stderr(Stdio::piped()).spawn()?;
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let line = lines.next_line().await?.context("child did not start")?;
-    ensure!(line.starts_with(&format!("{role} ready ")), "{line}");
-    let listen = line
-        .split_whitespace()
-        .nth(2)
-        .context("no address")?
-        .parse()?;
+    let mut found = Vec::new();
+    let listen = loop {
+        let line = lines.next_line().await?.context("child did not start")?;
+        eprintln!("[{role}] {line}");
+        let (msg, fields) = parse_log_line(&line);
+        if role == "server" && msg == "server up and running" {
+            break fields["listen"]
+                .as_str()
+                .context("no listen address")?
+                .parse()?;
+        }
+        if role == "client" && msg.ends_with(" listening") {
+            let addr = fields["addr"]
+                .as_str()
+                .context("listener without addr")?
+                .parse::<SocketAddr>()?;
+            found.push(addr);
+            if found.len() >= listeners {
+                break found[0];
+            }
+        }
+    };
+    let role = role.to_owned();
     tokio::spawn(async move {
         while let Ok(Some(line)) = lines.next_line().await {
-            eprintln!("{line}");
+            eprintln!("[{role}] {line}");
         }
     });
     Ok((child, listen))
@@ -119,7 +166,7 @@ async fn tcp_and_fragmented_udp_share_a_quic_connection() -> Result<()> {
         let lab = Lab::new(tcp.local_addr()?, true).await?;
         let mut client = lab.client("localhost", lab.target);
         client.arg("--udp");
-        let (_client, local) = start(client, "client").await?;
+        let (_client, local) = start_expect(client, "client", 2).await?;
         for marker in [1, 2] {
             tcp_round_trip(&tcp, local, marker).await?;
         }
@@ -187,7 +234,7 @@ async fn rejected_credentials_name_and_udp_capability() -> Result<()> {
             }
             let mut valid = lab.client("localhost", lab.target);
             valid.args(["--congestion", "reno"]);
-            match start(valid, "client").await {
+            match start_expect(valid, "client", 1).await {
                 Ok(value) => {
                     ready = Some(value);
                     break;
@@ -215,7 +262,7 @@ async fn server_rejects_disallowed_destination() -> Result<()> {
         let denied = TcpListener::bind("127.0.0.1:0").await?;
         let lab = Lab::new(allowed.local_addr()?, false).await?;
         let (_client, local) =
-            start(lab.client("localhost", denied.local_addr()?), "client").await?;
+            start_expect(lab.client("localhost", denied.local_addr()?), "client", 1).await?;
         let mut socket = TcpStream::connect(local).await?;
         let mut byte = [0];
         tokio::select! {
@@ -337,7 +384,7 @@ udpForwarding:
   - {{listen: '{addr_a}', remote: '{}', timeout: 5s}}
   - {{listen: '{addr_b}', remote: '{}'}}
 ",a.local_addr()?,b.local_addr()?))?;
-        let (_cli,_) = start(configured(&dir,"client"),"client").await?;
+        let (_cli,_) = start_expect(configured(&dir,"client"),"client",2).await?;
         let peer=UdpSocket::bind("127.0.0.1:0").await?;
         peer.send_to(&[45;3000],addr_a).await?;
         peer.send_to(b"xyz",addr_b).await?;

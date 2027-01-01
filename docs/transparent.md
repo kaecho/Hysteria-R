@@ -276,16 +276,18 @@ sudo -u hysteria ./target/release/hysteria-r client -c examples/tproxy.yaml
 sudo ./target/release/hysteria-r client -c examples/transparent-auto.yaml
 ```
 
-正常启动后会打印监听地址，例如：
+正常启动后会打印监听地址（官方 zap 兼容日志格式），例如：
 
 ```text
-client ready 0.0.0.0:2500
-client ready 0.0.0.0:2500
+2027-01-01T04:35:10+01:00	INFO	TCP transparent proxy listening	{"addr": "0.0.0.0:2500"}
+2027-01-01T04:35:10+01:00	INFO	UDP transparent proxy listening	{"addr": "0.0.0.0:2500"}
 ```
+
+`--log-level debug` 会额外输出 `TCP transparent proxy connect|closed|error`、`UDP transparent proxy connect|closed|error`、`TCP redirect connect|closed|error`（字段 `addr`、`reqAddr`、`error`）。
 
 验证思路：
 
-- 从被代理的客户端访问一个公网 HTTP 服务，观察 `iptables -t mangle -L -v -n` 或 `nft list ruleset` 的计数器增长，以及 Hysteria-R 的 `tcpTProxy`/`udpTProxy` 日志。
+- 从被代理的客户端访问一个公网 HTTP 服务，观察 `iptables -t mangle -L -v -n` 或 `nft list ruleset` 的计数器增长，以及 Hysteria-R 的透明代理 `connect`/`closed`/`error` 调试日志（`--log-level debug`）。
 - 用 `dig @8.8.8.8 example.com` 验证 UDP TProxy（DNS 走 UDP 53；注意 8.8.8.8 不在绕过列表中）。
 - 用 `curl http://example.com` 验证 TCP TProxy/Redirect。
 - 检查 `ip rule` 与 `ip route show table 100` 是否存在，TProxy 不生效时先查这两项。

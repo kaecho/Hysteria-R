@@ -25,7 +25,7 @@ pub async fn login(
     mut secret: HeaderValue,
     udp: bool,
     bw: Bandwidth,
-) -> Result<(ClientDriver, Sender, bool, Pacer)> {
+) -> Result<(ClientDriver, Sender, bool, Pacer, u64)> {
     let (driver, mut sender) = h3::client::builder()
         .max_field_section_size(16384)
         .build(h3_quinn::Connection::new(conn.clone()))
@@ -55,7 +55,7 @@ pub async fn login(
         Some(limit) => bounded(bw.up, limit.parse().context("invalid server rate")?),
         None => bw.up,
     };
-    Ok((driver, sender, enabled, Pacer::activate(conn, rate)?))
+    Ok((driver, sender, enabled, Pacer::activate(conn, rate)?, rate))
 }
 
 use crate::config::Auth;
@@ -191,7 +191,7 @@ pub async fn accept(
     udp: bool,
     bw: Bandwidth,
     ignore: bool,
-) -> Result<(String, Pacer)> {
+) -> Result<(String, Pacer, u64)> {
     loop {
         let resolver = driver
             .accept()
@@ -258,9 +258,9 @@ pub async fn accept(
                 }
             })
             .await;
-            return Ok((id, pacer));
+            return Ok((id, pacer, rate));
         }
-        fallback(site, request, stream, Some(conn.remote_address().ip())).await?;
+        fallback(site, request, stream, Some(conn.remote_address())).await?;
     }
 }
 
@@ -268,10 +268,22 @@ async fn fallback(
     site: &Site,
     request: Request<()>,
     mut stream: h3::server::RequestStream<crate::mux::HttpStream, Bytes>,
-    client_ip: Option<std::net::IpAddr>,
+    remote: Option<std::net::SocketAddr>,
 ) -> Result<()> {
     const MAX_BODY: usize = 8 * 1024 * 1024;
     let method = request.method().clone();
+    crate::log_debug!(
+        "masquerade request",
+        "addr" => remote.map(|addr| addr.to_string()).unwrap_or_default(),
+        "method" => method.as_str(),
+        "host" => request
+            .headers()
+            .get(http::header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or(""),
+        "url" => request.uri().to_string(),
+        "quic" => true
+    );
     let mut body = Vec::new();
     if method != http::Method::CONNECT {
         loop {
@@ -295,7 +307,7 @@ async fn fallback(
         }
     }
     let ctx = MasqContext {
-        client_ip,
+        client_ip: remote.map(|addr| addr.ip()),
         scheme: "https",
         host: request
             .headers()
@@ -306,7 +318,7 @@ async fn fallback(
     let response = match site.respond(&request, Bytes::from(body), &ctx).await {
         Ok(r) => r,
         Err(e) => {
-            crate::log_warn!("masquerade fallback error: {e:#}");
+            crate::log_warn!("masquerade HTTP error", "error" => &e);
             Response::builder().status(404).body(MasqBody::empty())?
         }
     };

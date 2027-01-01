@@ -142,4 +142,4 @@ python3 scripts/bench_weak_network.py --congestion bbr --bbr-profile aggressive 
 - 1 MB 短传输在 250 ms/5% 下方差大，单次结果不可作为稳定吞吐结论；长传输/真实公网未在 v0.4.0 重新全面测试。
 - 自适应 BBR profile 的回环数据不能代表公网队列行为；未做 10 Gbps 级或高 BDP 实测。
 - 官方对照/交叉互通数据部分沿用 v0.3.0 记录；v0.4.0 未重跑完整官方弱网矩阵（可用上面的 `bench_weak_network.py` 命令复验）。
-- `HYSTERIA_BBR_DEBUG`/`HYSTERIA_BRUTAL_DEBUG` 输出到 stderr，不进入 `--log-format json` 的结构化日志。
+- `HYSTERIA_BBR_DEBUG`/`HYSTERIA_BRUTAL_DEBUG` 在未显式指定日志级别时把默认级别提升为 debug，并通过统一 logger 输出到 stderr（`--log-format json` 时为 JSON 行；消息仍以 `[BBRSender]`/`[BrutalSender]` 文本内嵌指标）。

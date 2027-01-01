@@ -119,24 +119,22 @@ auth:
 
 ## 行为
 
-- **同步首次签发**：`AcmeRuntime::prepare` 先绑定挑战监听（HTTP-01/TLS-ALPN-01），再准备缓存与首张证书。若 `acme.dir` 中已有有效缓存证书（未过期），立即加载；否则在 `Server::bind` 返回前完成首次签发（受 `HYSTERIA_ACME_ISSUE_TIMEOUT` 限制，默认 120 秒，1s–1h）。因此 `server ready` 打印时证书已可用；首次签发失败会作为启动错误返回（不会启动一个没有证书的服务）。
-- **续期**：后台任务在证书生命周期剩余 1/3（有效期 <10 天时剩余 1/2）时发起续期；续期失败按剩余时间的一半重试（30–600 秒，最少 30 秒）；续期后新证书直接用于后续握手，无需重启。续期失败日志：`acme: certificate renewal failed for ...`。
+- **同步首次签发**：`AcmeRuntime::prepare` 先绑定挑战监听（HTTP-01/TLS-ALPN-01），再准备缓存与首张证书。若 `acme.dir` 中已有有效缓存证书（未过期），立即加载；否则在 `Server::bind` 返回前完成首次签发（受 `HYSTERIA_ACME_ISSUE_TIMEOUT` 限制，默认 120 秒，1s–1h）。因此 `server up and running` 打印时证书已可用；首次签发失败会作为启动错误返回（不会启动一个没有证书的服务）。
+- **续期**：后台任务在证书生命周期剩余 1/3（有效期 <10 天时剩余 1/2）时发起续期；续期失败按剩余时间的一半重试（30–600 秒，最少 30 秒）；续期后新证书直接用于后续握手，无需重启。续期失败日志：`acme: certificate renewal failed`，字段 `domains`、`error`。
 - **缓存与多进程锁**：
   - 证书缓存文件 `cached_cert_<hash>`（私钥在前、证书链在后，与旧 `rustls-acme` `DirCache` 布局兼容）；账号缓存 `cached_account_<hash>`，可导入旧 `cached_account_*` 缓存。
   - 缓存写入先写临时文件再原子重命名；账号创建、首次签发与续期通过 `acme.dir/.lock` 上的协作式独占文件锁（`flock`）串行化；多个进程共享同一缓存目录时只有一个进程实际下单，其余等待后复用缓存证书（见测试 `pebble_dns01_concurrent_binds_share_one_order`、`pebble_dns01_concurrent_processes_share_one_order`）。
   - 锁随进程退出/崩溃自动释放；残留 `.lock` 文件无害。等待锁超过签发超时会报 `timed out waiting for cache lock ...`。
-- **事件日志**（stderr，示例）：
+- **事件日志**（stderr，官方 zap 兼容格式；示例为 console，`--log-format json` 时输出等价 JSON）：
 
   ```text
-  acme: HTTP-01 challenge listener on [::]:80
-  acme: ACME directory https://acme-v02.api.letsencrypt.org/directory
-  acme: stored account cache
-  acme: obtained certificate for example.com, www.example.com (expires in 89d 23h 59m)
-  acme: stored certificate cache for example.com, www.example.com
-  server ready 0.0.0.0:443
+  2027-01-01T04:35:10+01:00	INFO	acme: HTTP-01 challenge listener	{"addr": "[::]:80"}
+  2027-01-01T04:35:10+01:00	INFO	acme: ACME directory	{"directory": "https://acme-v02.api.letsencrypt.org/directory"}
+  2027-01-01T04:35:11+01:00	INFO	acme: obtained certificate	{"domains": "example.com, www.example.com", "expiresIn": "89d 23h 59m"}
+  2027-01-01T04:35:11+01:00	INFO	server up and running	{"listen": "0.0.0.0:443"}
   ```
 
-  其它事件：`acme: TLS-ALPN-01 challenge listener on ...`、`acme: loaded cached certificate ...`、`acme: cached certificate ... has expired; re-issuing`、`acme: certificate error for ...`（后台重试）、`acme: HTTP-01 accept failed ...` / `listener stopped after repeated accept failures`（连续 5 次 accept 失败后停止 listener）、`acme: warning: failed to clean up DNS TXT record ...`。
+  其它事件：`acme: TLS-ALPN-01 challenge listener`（`addr`）、`acme: loaded cached certificate`、`acme: cached certificate ... has expired; re-issuing`、`acme: certificate renewal failed`（`domains`、`error`，后台重试）、`acme: HTTP-01 accept failed` / `acme: HTTP-01 listener stopped after repeated accept failures`（连续 5 次 accept 失败后停止 listener）、`acme: warning: could not update account contacts`、`acme: DNS propagation confirmed`、`acme: waiting for DNS TXT propagation`（`records`、`resolvers`）。
 - **失败行为**：
   - 启动阶段：配置非法、`caFile` 不可读、`dir` 非目录、挑战端口绑定失败、首次签发失败/超时、等待缓存锁超时 → `Server::bind` 返回错误，服务不启动。
   - 运行阶段：续期失败记录日志并按退避重试，继续使用当前证书；挑战 listener 连续 accept 失败 5 次后停止并记录错误（证书仍可用直到过期）。
@@ -164,7 +162,7 @@ PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme_dns -- --
 
 本机实测（Pebble 位于 `/tmp/gobin/pebble`）：
 
-- `tests/acme.rs` **15 passed**：10 个配置/校验/CLI 测试（不联网，覆盖 `domains`、`email`、`ca`、`type`、端口、`listenHost`、`caFile`/`insecure`、EAB/DNS/legacy YAML、`check --server` 纯校验、`tls.cert`/`tls.key` 互斥、端口占用与不可达 CA 启动错误）+ 5 个 Pebble 端到端（HTTP-01 always-valid、HTTP-01 真实校验+缓存复用、TLS-ALPN-01 真实校验、legacy 默认模式、二进制仅在证书可用后才打印 `server ready`）。
+- `tests/acme.rs` **15 passed**：10 个配置/校验/CLI 测试（不联网，覆盖 `domains`、`email`、`ca`、`type`、端口、`listenHost`、`caFile`/`insecure`、EAB/DNS/legacy YAML、`check --server` 纯校验、`tls.cert`/`tls.key` 互斥、端口占用与不可达 CA 启动错误）+ 5 个 Pebble 端到端（HTTP-01 always-valid、HTTP-01 真实校验+缓存复用、TLS-ALPN-01 真实校验、legacy 默认模式、二进制仅在证书可用后才打印 `server up and running`）。
 - `tests/acme_dns.rs` **6 passed**：Pebble DNS-01 通配符 + apex（mock DNS + `webhook` 提供商，验证记录名/TXT 值/传播检查/清理）、DNS-01 缓存复用不新增订单、同进程并发 bind 共享一个订单、多进程共享缓存锁共享一个订单、ZeroSSL EAB + DNS-01 通配符（mock ZeroSSL directory/EAB 端点）、显式 EAB 自定义 CA 的 HTTP-01 与 TLS-ALPN-01。
 - Pebble 测试在进程内串行（全局互斥锁/异步锁），每个测试独立临时目录、Pebble 配置、日志与缓存，结束清理子进程；无 Pebble 时打印跳过并返回成功。真实校验测试使用 IP 标识符 `127.0.0.1`（Pebble VA 直接拨号，不依赖 DNS）。
 - `acme_dns` 通过 mock DNS 与 mock webhook/ZeroSSL 端点验证真实 ACME DNS-01 流程，不依赖公网；Pebble 要求 `User-Agent`，测试已处理。

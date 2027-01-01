@@ -171,14 +171,14 @@ impl ResolvesServerCert for GuardedResolver {
         }) {
             Ok(names) => names,
             Err(e) => {
-                crate::log_warn!("sni guard: {e}");
+                crate::log_warn!("sni guard error", "error" => format!("{e}"));
                 return None;
             }
         };
         match check_guard(self.guard, &names, sni.as_deref()) {
             Ok(()) => Some(key),
             Err(e) => {
-                crate::log_warn!("sni guard rejected connection: {e}");
+                crate::log_warn!("sni guard rejected connection", "error" => format!("{e}"));
                 None
             }
         }
@@ -269,9 +269,10 @@ impl LocalCertLoader {
             }
             Err(e) => {
                 crate::log_warn!(
-                    "certificate reload failed ({} / {}): {e}; keeping previous certificate",
-                    self.cert.display(),
-                    self.key.display()
+                    "certificate reload failed; keeping previous certificate",
+                    "cert" => &self.cert,
+                    "key" => &self.key,
+                    "error" => &e
                 );
                 current
             }
@@ -285,7 +286,7 @@ impl ResolvesServerCert for LocalCertLoader {
         if self.guard != SniGuard::Disable
             && let Err(e) = check_guard(self.guard, &cache.names, hello.server_name())
         {
-            crate::log_warn!("sni guard rejected connection: {e}");
+            crate::log_warn!("sni guard rejected connection", "error" => format!("{e}"));
             return None;
         }
         Some(cache.key.clone())

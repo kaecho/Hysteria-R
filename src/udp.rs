@@ -144,11 +144,15 @@ pub async fn forward(
                     if peers.len()>=MAX_SESSIONS {continue;}
                     let (tx,rx)=mpsc::channel(16);
                     peers.insert(addr,tx);
+                    crate::log_debug!("UDP forwarding connect", "addr" => addr);
                     let client=client.clone();
                     let socket=socket.clone();
                     let remote=remote.clone();
                     tasks.spawn(async move{
-                        if let Err(e)=local(client,&socket,addr,&remote,idle,rx).await{crate::log_warn!("UDP forward: {e}");}
+                        match local(client,&socket,addr,&remote,idle,rx).await{
+                            Ok(())=>crate::log_debug!("UDP forwarding closed", "addr" => addr),
+                            Err(e)=>crate::log_warn!("UDP forwarding error", "addr" => addr, "error" => e),
+                        }
                     });
                 }
                 let _=peers[&addr].try_send(Bytes::copy_from_slice(&buf[..n]));
@@ -195,10 +199,31 @@ pub async fn serve(conn: &Connection, peer: &Peer, idle: Duration) -> Result<()>
                     if sessions.len()>=MAX_SESSIONS{continue;}
                     let (tx,rx)=mpsc::channel(16);
                     sessions.insert(id,tx);
+                    crate::log_debug!(
+                        "UDP request",
+                        "addr" => peer.client_addr,
+                        "id" => peer.auth_id.as_ref(),
+                        "sessionID" => id,
+                        "reqAddr" => &target
+                    );
                     let peer=peer.clone();
                     let conn=conn.clone();
                     tasks.spawn(async move {
-                        if let Err(e)=relay(&conn,&peer,id,idle,rx).await{crate::log_warn!("UDP relay: {e}");}
+                        match relay(&conn,&peer,id,idle,rx).await{
+                            Ok(())=>crate::log_debug!(
+                                "UDP closed",
+                                "addr" => peer.client_addr,
+                                "id" => peer.auth_id.as_ref(),
+                                "sessionID" => id
+                            ),
+                            Err(e)=>crate::log_warn!(
+                                "UDP error",
+                                "addr" => peer.client_addr,
+                                "id" => peer.auth_id.as_ref(),
+                                "sessionID" => id,
+                                "error" => e
+                            ),
+                        }
                     });
                 }
                 let _=sessions[&id].try_send((target,data));

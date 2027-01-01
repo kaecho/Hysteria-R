@@ -49,13 +49,19 @@ pub async fn forward(client: Client, listener: TcpListener, remote: String) -> R
         tokio::select! {
             Some(done)=tasks.join_next()=>done?,
             incoming=accept(&listener),if tasks.len()<MAX_STREAMS=>{
-                let (mut local,_)=incoming?;
+                let (mut local,peer)=incoming?;
+                crate::log_debug!("TCP forwarding connect", "addr" => peer);
                 let client=client.clone();
                 let target=remote.clone();
                 tasks.spawn(async move{
                     match client.tcp(&target).await{
-                        Ok(mut stream)=>{let _=io::copy_bidirectional(&mut local,&mut stream).await;}
-                        Err(e)=>crate::log_warn!("TCP forward: {e}"),
+                        Ok(mut stream)=>{
+                            match io::copy_bidirectional(&mut local,&mut stream).await{
+                                Ok(_)=>crate::log_debug!("TCP forwarding closed", "addr" => peer),
+                                Err(e)=>crate::log_warn!("TCP forwarding error", "addr" => peer, "error" => e),
+                            }
+                        }
+                        Err(e)=>crate::log_warn!("TCP forwarding error", "addr" => peer, "error" => e),
                     }
                 });
             }
@@ -77,7 +83,9 @@ pub async fn serve(
                 let peer=peer.clone();
                 let http=http.clone();
                 tasks.spawn(async move{
-                    if let Err(e)=route(send,recv,&peer,http).await{crate::log_warn!("TCP relay: {e}");}
+                    if let Err(e)=route(send,recv,&peer,http).await{
+                        crate::log_debug!("TCP stream error", "addr" => peer.client_addr, "id" => peer.auth_id.as_ref(), "error" => e);
+                    }
                 });
             }
         }
@@ -129,17 +137,50 @@ async fn route(
             putback = sniffer.sniff_tcp(&mut recv, &mut dest).await;
         }
     }
+    // Log after sniffing so `reqAddr` matches upstream (it may have been
+    // rewritten by the sniffer).
+    crate::log_debug!(
+        "TCP request",
+        "addr" => peer.client_addr,
+        "id" => peer.auth_id.as_ref(),
+        "reqAddr" => &dest
+    );
     let open = async {
         let mut req = AddrEx::parse(&dest, info)?;
         peer.engine.open_tcp(&mut req).await
     };
-    let Ok(Ok(connection)) = timeout(OPEN_TIMEOUT, open).await else {
-        if !hooked {
-            send.write_all(&wire::response(Some("destination denied or unreachable"))?)
-                .await?;
+    let connection = match timeout(OPEN_TIMEOUT, open).await {
+        Ok(Ok(connection)) => connection,
+        Ok(Err(error)) => {
+            if !hooked {
+                send.write_all(&wire::response(Some("destination denied or unreachable"))?)
+                    .await?;
+            }
+            let _ = send.finish();
+            crate::log_warn!(
+                "TCP error",
+                "addr" => peer.client_addr,
+                "id" => peer.auth_id.as_ref(),
+                "reqAddr" => &dest,
+                "error" => &error
+            );
+            return Ok(());
         }
-        let _ = send.finish();
-        return Ok(());
+        Err(_) => {
+            if !hooked {
+                send.write_all(&wire::response(Some("destination denied or unreachable"))?)
+                    .await?;
+            }
+            let _ = send.finish();
+            crate::log_warn!(
+                "TCP error",
+                "addr" => peer.client_addr,
+                "id" => peer.auth_id.as_ref(),
+                "reqAddr" => &dest,
+                "error" => "dial timeout"
+            );
+            return Ok(());
+        }
     };
     if !hooked {
         send.write_all(&wire::response(None)?).await?;
@@ -158,8 +199,27 @@ async fn route(
             _ = stopped => Ok(()),
         }
     };
-    tokio::try_join!(pump(&mut recv, &mut write, &peer.traffic, true), downstream)?;
-    Ok(())
+    match tokio::try_join!(pump(&mut recv, &mut write, &peer.traffic, true), downstream) {
+        Ok(_) => {
+            crate::log_debug!(
+                "TCP closed",
+                "addr" => peer.client_addr,
+                "id" => peer.auth_id.as_ref(),
+                "reqAddr" => &dest
+            );
+            Ok(())
+        }
+        Err(error) => {
+            crate::log_warn!(
+                "TCP error",
+                "addr" => peer.client_addr,
+                "id" => peer.auth_id.as_ref(),
+                "reqAddr" => &dest,
+                "error" => &error
+            );
+            Err(error.into())
+        }
+    }
 }
 
 async fn pump(
