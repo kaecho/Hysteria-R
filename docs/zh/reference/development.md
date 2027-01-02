@@ -118,7 +118,7 @@ docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
 
 ## 文档站点
 
-文档站点使用 VitePress 构建，为双语站点：英文（默认）位于 `docs/`，中文位于 `docs/zh/`，导航、侧边栏与搜索索引按语言分别生成；构建时校验死链，并按 `lastUpdated` 显示各页最后更新时间。
+文档站点使用 VitePress 构建，为双语站点：英文（默认）位于 `docs/`，中文位于 `docs/zh/`，导航、侧边栏与搜索索引按语言分别生成；布局参考 [Hysteria 官方文档](https://v2.hysteria.network/zh/)：首页为特性卡片与链接，文档侧边栏分为快速开始、进阶与参考文档；构建时校验死链，并按 `lastUpdated` 显示各页最后更新时间。
 
 - 本地构建：`npm ci && npm run docs:build`（输出到 `docs/.vitepress/dist`）；本地预览：`npm run docs:dev`。`make docs` / `make docs-dev` 为等价的 Makefile 目标。
 - 自动部署：[.github/workflows/docs.yml](https://github.com/kaecho/Hysteria-R/blob/main/.github/workflows/docs.yml) 在推送到 `main` 或手动触发时构建并部署到 GitHub Pages；Pull Request 只执行构建与死链校验，不部署。

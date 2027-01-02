@@ -28,7 +28,7 @@
 
 **UDP 例外有明确原因。** [官方客户端](https://github.com/HyNetworks/hysteria/blob/9e099131c474a699d2c310bab676d0d717c497f0/core/client/client.go#L79-L97)请求省略 `max_datagram_frame_size`，其 [QUIC 分支](https://github.com/apernet/quic-go/blob/2895f039137a/config.go#L114-L123) 在默认启用 ChromeParrot 时又会发送该参数。设 `quic.disableChromeParrot: true` 后，官方客户端日志显示 `udpEnabled: false`。按 [RFC 9221 §3](https://datatracker.ietf.org/doc/html/rfc9221#section-3)，缺失参数时不能向对方发 DATAGRAM。[Quinn](https://docs.rs/quinn/0.11.12/quinn/struct.Connection.html#method.max_datagram_size) 此时报告无法发送，Rust 服务端明确返回 UDP 不可用。上游服务端会为缺失参数的对端假定一个数据报上限。完整兼容方案需单独评估这一差异。
 
-**可复验的独立性。** 缓存依赖后，使用仅包含 Rust 和本机构建工具的 PATH，在 Go 不可用的条件下执行离线 release 构建和测试。8 个单元测试、3 个 Rust 进程间测试通过。测试覆盖长度边界、乱序与重复分片、失效分片、不同 UDP 来源、半关闭、证书名称、错误口令、UDP 不可用和目标限制。复验方法见 [README](https://github.com/kaecho/Hysteria-R/blob/main/README.zh-CN.md)。跨语言对照实验与常规 Cargo 测试分开进行。
+**可复验的独立性。** 缓存依赖后，使用仅包含 Rust 和本机构建工具的 PATH，在 Go 不可用的条件下执行离线 release 构建和测试。8 个单元测试、3 个 Rust 进程间测试通过。测试覆盖长度边界、乱序与重复分片、失效分片、不同 UDP 来源、半关闭、证书名称、错误口令、UDP 不可用和目标限制。复验方法见[开发、测试与发布](development.md)。跨语言对照实验与常规 Cargo 测试分开进行。
 
 这里尚未测量公网吞吐、延迟、CPU、内存、丢包恢复或长时间稳定性，不能据此断言 Rust 更快。
 

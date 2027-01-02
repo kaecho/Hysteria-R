@@ -115,4 +115,5 @@ curl http://127.0.0.1:19000/
 - [部署服务端](server-deployment.md)——TLS/ACME、防火墙、systemd 与真实客户端验证。
 - [配置客户端](client-setup.md)——分享 URI、本地代理、TUN、转发与故障排查。
 - [配置说明](../reference/configuration.md)——客户端与服务端字段一览。
-- [使用指南](../guides/tun.md)——TUN、透明代理、端口跳跃、ACL、ECH、Realms 等。
+- [示例配置](examples.md)——全部 24 个示例及校验方法。
+- [进阶指南](../guides/tun.md)——TUN、透明代理、端口跳跃、ACL、ECH、Realms 等。

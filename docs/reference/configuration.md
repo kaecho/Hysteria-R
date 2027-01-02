@@ -122,4 +122,5 @@ Fields are defined by [config.rs](https://github.com/kaecho/Hysteria-R/blob/main
 - [CLI reference](cli.md)
 - [Limitations and differences](limitations.md)
 - [Compatibility record](compatibility.md)
-- [README: Configuration at a glance](https://github.com/kaecho/Hysteria-R/blob/main/README.md#configuration-at-a-glance)
+- [Quick start](../getting-started/quick-start.md)
+- [Examples](../getting-started/examples.md)

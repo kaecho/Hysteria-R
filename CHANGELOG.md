@@ -6,8 +6,8 @@
 
 ### 文档
 
-- 重写双语 README：[README.md](README.md)（English，默认）与 [README.zh-CN.md](README.zh-CN.md)（简体中文）；详细的配置字段、CLI、发布与限制内容移入文档站。
-- 文档站改用 VitePress 双语站点（English 默认 / 简体中文），通过 GitHub Pages 发布：<https://kaecho.github.io/Hysteria-R/>。新增安装、快速开始、部署服务端、配置客户端教程；现有专题文档整理为指南与参考文档并补齐英文版本；新增 [`.github/workflows/docs.yml`](.github/workflows/docs.yml) 自动构建与部署（PR 仅构建校验）。
+- 重写双语 README：[README.md](README.md)（English，默认）与 [README.zh-CN.md](README.zh-CN.md)（简体中文），精简为项目入口页；配置字段、CLI、限制、测试与发布细节统一指向文档站。
+- 文档站改用 VitePress 双语站点（English 默认 / 简体中文），布局参考 [Hysteria 官方文档](https://v2.hysteria.network/)（首页特性卡片与链接、Getting Started / Advanced / Reference 侧边栏），通过 GitHub Pages 发布：<https://kaecho.github.io/Hysteria-R/>。新增安装、快速开始、示例配置、部署服务端、配置客户端教程；现有专题文档整理为进阶指南与参考文档并补齐英文版本；新增 [`.github/workflows/docs.yml`](.github/workflows/docs.yml) 自动构建与部署（PR 仅构建校验）。
 
 ## [0.4.2] - 2027-01-02
 

@@ -1,6 +1,6 @@
 # Hysteria-R 0.4.2 兼容性与测试记录
 
-验证日期为 2027-01-02，环境为 Linux x86_64（7.3.11）、Rust 1.101.0。对照版本固定为 [Hysteria app/v2.14.2](https://github.com/HyNetworks/hysteria/tree/a9dfca791f2eaa5ea8e7e15b16ceb84d24769241)。本文记录 v0.4.2 实际交付范围、实测结果、与上游的差异和限制（v0.4.2 在 v0.4.1 基础上对齐上游 v2.14.2：服务端关闭通知客户端、BBR ACK-only STARTUP 修复、ChromeParrot 客户端不再发送 ECN 标记、Mimic + 分享链接回归与测试解析修复）；初版调查与长期预算见[可行性报告](feasibility.md)，各功能用法见 [README](https://github.com/kaecho/Hysteria-R/blob/main/README.zh-CN.md) 与专题文档。
+验证日期为 2027-01-02，环境为 Linux x86_64（7.3.11）、Rust 1.101.0。对照版本固定为 [Hysteria app/v2.14.2](https://github.com/HyNetworks/hysteria/tree/a9dfca791f2eaa5ea8e7e15b16ceb84d24769241)。本文记录 v0.4.2 实际交付范围、实测结果、与上游的差异和限制（v0.4.2 在 v0.4.1 基础上对齐上游 v2.14.2：服务端关闭通知客户端、BBR ACK-only STARTUP 修复、ChromeParrot 客户端不再发送 ECN 标记、Mimic + 分享链接回归与测试解析修复）；初版调查与长期预算见[可行性报告](feasibility.md)，各功能用法见[快速上手](../getting-started/installation.md)与专题文档。
 
 ## 支持范围
 
@@ -27,7 +27,7 @@
 
 ## 配置要点
 
-- 先用 [server.yaml](https://github.com/kaecho/Hysteria-R/blob/main/examples/server.yaml) 与 [client.yaml](https://github.com/kaecho/Hysteria-R/blob/main/examples/client.yaml) 验证。字段由 [config.rs](https://github.com/kaecho/Hysteria-R/blob/main/src/config.rs) 定义，完整字段与示例见 [README](https://github.com/kaecho/Hysteria-R/blob/main/README.zh-CN.md#配置要点) 与各专题文档。
+- 先用 [server.yaml](https://github.com/kaecho/Hysteria-R/blob/main/examples/server.yaml) 与 [client.yaml](https://github.com/kaecho/Hysteria-R/blob/main/examples/client.yaml) 验证。字段由 [config.rs](https://github.com/kaecho/Hysteria-R/blob/main/src/config.rs) 定义，完整字段与示例见[配置说明](configuration.md)、[快速开始](../getting-started/quick-start.md)与各专题文档。
 - **严格解析**：字段名与官方一致且区分大小写；未知字段报错并给出最相近字段建议（如 `sniff.enabled` → `did you mean sniff.enable?`、`tls.sni_guard` → `tls.sniGuard`），错误信息不回显配置值。官方 viper 会静默忽略未知字段，因此官方配置中的拼写错误可能被掩盖。
 - **官方开关字段**：`sniff.enable` 是官方字段（**不是** `enabled`）；`mimic.enabled`、`realm.portMapping.enabled` 才使用 `enabled`。线上 134/107 服务端配置原先写成 `sniff.enabled: true`，官方实际未启用嗅探；Hysteria-R 严格解析会直接报错并提示改为 `sniff.enable`。
 - **类型选择器**：`obfs.type`、`transport.type`、`auth.type`、`congestion.type`、`tls.sniGuard` 等按上游规则大小写不敏感，并接受上游别名（`auth.type: cmd`→`command`、`https`→`http`；`resolver.type` 的 `tcp-tls`/`http`；`outbounds.direct.mode` 的 `auto`/`4`/`6`/`46`/`64`；`obfs.type` 省略/空→`plain`）。

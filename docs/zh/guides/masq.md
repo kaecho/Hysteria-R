@@ -112,7 +112,7 @@ cargo test --release --locked --test masq -- --nocapture
 
 ## 限制
 
-- 仅 HTTP/1.1 的普通监听；无 HTTP/2、无 WebSocket 升级代理（伪装站点面向浏览器普通请求；Hysteria 代理本身支持 HTTP Upgrade/HTTP/2，见 README）。
+- 仅 HTTP/1.1 的普通监听；无 HTTP/2、无 WebSocket 升级代理（伪装站点面向浏览器普通请求；Hysteria 代理本身支持 HTTP Upgrade/HTTP/2，见[代理协议边界](../reference/limitations.md#代理协议边界)）。
 - `masquerade.proxy` 不跟随上游重定向；请求体上限 8 MiB；响应流式转发但无压缩/缓存；`X-Forwarded-*` 仅在 `xForwarded: true` 时添加。
 - `type: file` 只做基础 MIME 映射与目录/路径限制，不提供目录列表、Range、条件请求或自定义错误页。
 - `listenHTTPS` 不启用 ECH；`listenHTTP` 必须搭配 `listenHTTPS`；两者与 ACME TLS-ALPN 监听可能争用端口。

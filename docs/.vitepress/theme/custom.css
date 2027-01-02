@@ -124,7 +124,7 @@
 }
 
 .VPHome .vp-doc.container {
-  max-width: 1152px;
+  max-width: 1280px;
   margin: 0 auto;
 }
 
@@ -148,9 +148,19 @@
 
 .VPHome .home-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   margin: 20px 0 8px;
+}
+
+.VPHome .home-card::after {
+  display: none !important;
+}
+
+@media (max-width: 960px) {
+  .VPHome .home-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .VPHome .home-card {

@@ -115,4 +115,5 @@ The example password, self-signed certificate, `sniGuard: disable`, and permissi
 - [Deploy a server](server-deployment.md) — TLS/ACME, firewall, systemd, and a real client check.
 - [Set up a client](client-setup.md) — share URIs, local proxies, TUN, forwarding, and troubleshooting.
 - [Configuration](../reference/configuration.md) — client and server fields at a glance.
-- [Guides](../guides/tun.md) — TUN, transparent proxy, port hopping, ACLs, ECH, Realms, and more.
+- [Examples](examples.md) — all 24 example configurations and how to validate them.
+- [Advanced guides](../guides/tun.md) — TUN, transparent proxy, port hopping, ACLs, ECH, Realms, and more.

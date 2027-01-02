@@ -122,4 +122,5 @@
 - [CLI 命令](cli.md)
 - [限制与未实现](limitations.md)
 - [兼容性与测试记录](compatibility.md)
-- [README：配置要点](https://github.com/kaecho/Hysteria-R/blob/main/README.zh-CN.md#配置要点)
+- [快速开始](../getting-started/quick-start.md)
+- [示例配置](../getting-started/examples.md)

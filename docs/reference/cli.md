@@ -1,6 +1,6 @@
 # CLI reference
 
-This page documents the Hysteria-R command-line interface: configuration loading, commands, global options, logging, and the prototype fixed-target mode. For the fields referenced by these commands, see [Configuration](configuration.md); for a quick-start walkthrough, see the [README](https://github.com/kaecho/Hysteria-R/blob/main/README.md).
+This page documents the Hysteria-R command-line interface: configuration loading, commands, global options, logging, and the prototype fixed-target mode. For the fields referenced by these commands, see [Configuration](configuration.md); for a quick-start walkthrough, see [Quick start](../getting-started/quick-start.md).
 
 ## Configuration loading
 

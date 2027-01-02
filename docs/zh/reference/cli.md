@@ -1,6 +1,6 @@
 # CLI 命令
 
-本页说明 Hysteria-R 的命令行接口：配置加载、命令、全局选项、日志，以及原型阶段的固定目标模式。命令涉及的字段见[配置说明](configuration.md)；快速上手演练见 [README](https://github.com/kaecho/Hysteria-R/blob/main/README.zh-CN.md)。
+本页说明 Hysteria-R 的命令行接口：配置加载、命令、全局选项、日志，以及原型阶段的固定目标模式。命令涉及的字段见[配置说明](configuration.md)；快速上手演练见[快速开始](../getting-started/quick-start.md)。
 
 ## 配置加载
 

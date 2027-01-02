@@ -13,111 +13,82 @@ interface LinkItem {
   path: string
 }
 
-interface Group {
-  en: string
-  zh: string
-  items: LinkItem[]
-}
-
 const gettingStarted: LinkItem[] = [
-  { en: 'Installation', zh: '安装', path: 'installation' },
-  { en: 'Quick start', zh: '快速开始', path: 'quick-start' },
-  { en: 'Deploy a server', zh: '部署服务端', path: 'server-deployment' },
-  { en: 'Set up a client', zh: '配置客户端', path: 'client-setup' },
+  { en: 'Installation', zh: '安装', path: 'getting-started/installation' },
+  { en: 'Quick start', zh: '快速开始', path: 'getting-started/quick-start' },
+  { en: 'Examples', zh: '示例配置', path: 'getting-started/examples' },
+  { en: 'Deploy a server', zh: '部署服务端', path: 'getting-started/server-deployment' },
+  { en: 'Set up a client', zh: '配置客户端', path: 'getting-started/client-setup' },
 ]
 
-const guideGroups: Group[] = [
-  {
-    en: 'Network modes',
-    zh: '网络模式',
-    items: [
-      { en: 'TUN mode', zh: 'TUN 模式', path: 'tun' },
-      { en: 'Transparent proxy', zh: '透明代理', path: 'transparent' },
-      { en: 'Port hopping & port ranges', zh: '端口跳跃与端口段', path: 'port-hopping' },
-    ],
-  },
-  {
-    en: 'Censorship resistance',
-    zh: '抗审查',
-    items: [
-      { en: 'ECH', zh: 'ECH', path: 'ech' },
-      { en: 'Realms', zh: 'Realms', path: 'realm' },
-      { en: 'ChromeParrot', zh: 'ChromeParrot', path: 'chrome-parrot' },
-      { en: 'Gecko obfuscation', zh: 'Gecko 混淆', path: 'gecko' },
-      { en: 'Mimic', zh: 'Mimic', path: 'mimic' },
-    ],
-  },
-  {
-    en: 'Routing & DNS',
-    zh: '路由与 DNS',
-    items: [
-      { en: 'ACL, outbounds, DNS & sniffing', zh: 'ACL、出站、DNS 与嗅探', path: 'acl' },
-      { en: 'GeoIP & GeoSite', zh: 'GeoIP 与 GeoSite', path: 'geoip' },
-    ],
-  },
-  {
-    en: 'Certificates & masquerade',
-    zh: '证书与伪装',
-    items: [
-      { en: 'TLS & SNI Guard', zh: 'TLS 与 SNI Guard', path: 'tls' },
-      { en: 'ACME certificates', zh: 'ACME 自动证书', path: 'acme' },
-      { en: 'Masquerade & HTTP/HTTPS listeners', zh: 'Masquerade 与 HTTP/HTTPS 监听', path: 'masq' },
-    ],
-  },
-  {
-    en: 'Performance & transport',
-    zh: '性能与传输',
-    items: [
-      { en: 'BBR & Brutal', zh: 'BBR 与 Brutal', path: 'bbr' },
-      { en: 'Network & socket options', zh: '传输、Socket 选项与认证', path: 'network-options' },
-    ],
-  },
+const advanced: LinkItem[] = [
+  { en: 'Configuration', zh: '配置说明', path: 'reference/configuration' },
+  { en: 'ACL, outbounds, DNS & sniffing', zh: 'ACL、出站、DNS 与嗅探', path: 'guides/acl' },
+  { en: 'GeoIP & GeoSite', zh: 'GeoIP 与 GeoSite', path: 'guides/geoip' },
+  { en: 'Port hopping & port ranges', zh: '端口跳跃与端口段', path: 'guides/port-hopping' },
+  { en: 'TUN mode', zh: 'TUN 模式', path: 'guides/tun' },
+  { en: 'Transparent proxy', zh: '透明代理', path: 'guides/transparent' },
+  { en: 'TLS & SNI Guard', zh: 'TLS 与 SNI Guard', path: 'guides/tls' },
+  { en: 'ACME certificates', zh: 'ACME 自动证书', path: 'guides/acme' },
+  { en: 'Masquerade & HTTP/HTTPS listeners', zh: 'Masquerade 与 HTTP/HTTPS 监听', path: 'guides/masq' },
+  { en: 'ECH', zh: 'ECH', path: 'guides/ech' },
+  { en: 'Realms', zh: 'Realms', path: 'guides/realm' },
+  { en: 'ChromeParrot', zh: 'ChromeParrot', path: 'guides/chrome-parrot' },
+  { en: 'Gecko obfuscation', zh: 'Gecko 混淆', path: 'guides/gecko' },
+  { en: 'Mimic', zh: 'Mimic', path: 'guides/mimic' },
+  { en: 'BBR & Brutal', zh: 'BBR 与 Brutal', path: 'guides/bbr' },
+  { en: 'Network & socket options', zh: '传输、Socket 选项与认证', path: 'guides/network-options' },
 ]
 
-const referenceItems: LinkItem[] = [
-  { en: 'CLI reference', zh: 'CLI 命令', path: 'cli' },
-  { en: 'Configuration', zh: '配置说明', path: 'configuration' },
-  { en: 'Library API', zh: '库接口', path: 'library' },
-  { en: 'Limitations & differences', zh: '限制与未实现', path: 'limitations' },
-  { en: 'Compatibility & test records', zh: '兼容性与测试记录', path: 'compatibility' },
-  { en: 'Development & release', zh: '开发、测试与发布', path: 'development' },
-  { en: 'Feasibility study (historical)', zh: '可行性调查（历史）', path: 'feasibility' },
+const reference: LinkItem[] = [
+  { en: 'CLI reference', zh: 'CLI 命令', path: 'reference/cli' },
+  { en: 'Library API', zh: '库接口', path: 'reference/library' },
+  { en: 'Limitations & differences', zh: '限制与未实现', path: 'reference/limitations' },
+  { en: 'Compatibility & test records', zh: '兼容性与测试记录', path: 'reference/compatibility' },
+  { en: 'Development & release', zh: '开发、测试与发布', path: 'reference/development' },
+  { en: 'Feasibility study (historical)', zh: '可行性调查（历史）', path: 'reference/feasibility' },
 ]
 
 function buildSidebar(prefix: string, lang: Lang): DefaultTheme.SidebarMulti {
+  const section = (text: string, items: LinkItem[]): DefaultTheme.SidebarItem => ({
+    text,
+    collapsed: false,
+    items: items.map((item) => ({
+      text: item[lang],
+      link: `${prefix}/${item.path}`,
+    })),
+  })
+
+  const sidebar: DefaultTheme.SidebarItem[] = [
+    section(lang === 'en' ? 'Getting Started' : '快速开始', gettingStarted),
+    section(lang === 'en' ? 'Advanced' : '进阶', advanced),
+    section(lang === 'en' ? 'Reference' : '参考文档', reference),
+  ]
+
   return {
-    [`${prefix}/getting-started/`]: gettingStarted.map((item) => ({
-      text: item[lang],
-      link: `${prefix}/getting-started/${item.path}`,
-    })),
-    [`${prefix}/guides/`]: guideGroups.map((group) => ({
-      text: group[lang],
-      collapsed: false,
-      items: group.items.map((item) => ({
-        text: item[lang],
-        link: `${prefix}/guides/${item.path}`,
-      })),
-    })),
-    [`${prefix}/reference/`]: referenceItems.map((item) => ({
-      text: item[lang],
-      link: `${prefix}/reference/${item.path}`,
-    })),
+    [`${prefix}/getting-started/`]: sidebar,
+    [`${prefix}/guides/`]: sidebar,
+    [`${prefix}/reference/`]: sidebar,
   }
 }
 
 const enNav: DefaultTheme.NavItem[] = [
   { text: 'Home', link: '/' },
-  { text: 'Getting started', link: '/getting-started/installation', activeMatch: '^/getting-started/' },
-  { text: 'Guides', link: '/guides/tun', activeMatch: '^/guides/' },
-  { text: 'Reference', link: '/reference/cli', activeMatch: '^/reference/' },
+  {
+    text: 'Docs',
+    link: '/getting-started/installation',
+    activeMatch: '^/(getting-started|guides|reference)/',
+  },
   { text: 'Changelog', link: CHANGELOG },
 ]
 
 const zhNav: DefaultTheme.NavItem[] = [
   { text: '首页', link: '/zh/' },
-  { text: '快速上手', link: '/zh/getting-started/installation', activeMatch: '^/zh/getting-started/' },
-  { text: '使用指南', link: '/zh/guides/tun', activeMatch: '^/zh/guides/' },
-  { text: '参考文档', link: '/zh/reference/cli', activeMatch: '^/zh/reference/' },
+  {
+    text: '文档',
+    link: '/zh/getting-started/installation',
+    activeMatch: '^/zh/(getting-started|guides|reference)/',
+  },
   { text: '更新日志', link: CHANGELOG },
 ]
 

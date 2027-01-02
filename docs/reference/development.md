@@ -118,7 +118,7 @@ docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
 
 ## Documentation site
 
-The documentation site is built with VitePress and is bilingual: English (default) lives under `docs/`, Chinese under `docs/zh/`, and navigation, sidebars, and search indexes are generated per language. Builds check for dead links and use `lastUpdated` to show each page's last commit date.
+The documentation site is built with VitePress and is bilingual: English (default) lives under `docs/`, Chinese under `docs/zh/`, and navigation, sidebars, and search indexes are generated per language. The layout follows the [official Hysteria documentation](https://v2.hysteria.network/): a home page with feature cards and links, and a docs sidebar grouped into Getting Started, Advanced, and Reference. Builds check for dead links and use `lastUpdated` to show each page's last commit date.
 
 - Local build: `npm ci && npm run docs:build` (output in `docs/.vitepress/dist`); local preview: `npm run docs:dev`. `make docs` / `make docs-dev` are equivalent Makefile targets.
 - Deployment: [.github/workflows/docs.yml](https://github.com/kaecho/Hysteria-R/blob/main/.github/workflows/docs.yml) builds and deploys to GitHub Pages on pushes to `main` or manual dispatch; pull requests only build and check dead links, without deploying.

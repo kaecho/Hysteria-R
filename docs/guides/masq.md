@@ -112,7 +112,7 @@ Measured on this machine: **1 passed**: starts a local upstream HTTP service and
 
 ## Limitations
 
-- Plain HTTP/1.1 listeners only; no HTTP/2 and no WebSocket upgrade proxying (the masquerade site is aimed at ordinary browser requests; the Hysteria proxy itself supports HTTP Upgrade/HTTP/2, see the README).
+- Plain HTTP/1.1 listeners only; no HTTP/2 and no WebSocket upgrade proxying (the masquerade site is aimed at ordinary browser requests; the Hysteria proxy itself supports HTTP Upgrade/HTTP/2, see [Proxy protocol boundaries](../reference/limitations.md#proxy-protocol-boundaries)).
 - `masquerade.proxy` does not follow upstream redirects; request body limit 8 MiB; response bodies are streamed but not compressed/cached; `X-Forwarded-*` is only added when `xForwarded: true`.
 - `type: file` only provides basic MIME mapping and directory/path restrictions; it does not provide directory listings, Range, conditional requests, or custom error pages.
 - `listenHTTPS` does not enable ECH; `listenHTTP` must be paired with `listenHTTPS`; either may contend for ports with the ACME TLS-ALPN listener.
