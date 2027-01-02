@@ -1,19 +1,19 @@
-# 表达式 ACL 示例（acl.rules）。详见 docs/acl.md。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check --server -c examples/acl-rules.yaml
-# 模拟请求：./target/release/hysteria-r acl test -c examples/acl-rules.yaml 8.8.8.8:443 --ipv4 8.8.8.8 --auth alice
+# Expression ACL example (acl.rules). See docs/guides/acl.md.
+# First run: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check --server -c examples/acl-rules.yaml
+# Simulate a request: ./target/release/hysteria-r acl test -c examples/acl-rules.yaml 8.8.8.8:443 --ipv4 8.8.8.8 --auth alice
 listen: 127.0.0.1:8443
 tls:
   cert: server.crt
   key: server.key
-  sniGuard: disable        # 自签回环示例；生产按证书 SAN 使用默认 dns-san 或 strict
+  sniGuard: disable        # self-signed loopback example; in production, use default dns-san or strict matching the certificate SAN
 auth:
   type: userpass
   userpass:
     alice: replace-me
     bob: replace-me-too
-# 规则按顺序首条命中；表达式可组合 geoip/geosite/cidr/domain/suffix/legacy、proto、dst.*、auth.id、client.*
-# 这里 geosite 未显式配置数据文件，服务端启动时会自动下载 geosite.dat；check 离线校验不会下载。
+# Rules match in order, first hit wins; expressions can combine geoip/geosite/cidr/domain/suffix/legacy, proto, dst.*, auth.id, client.*
+# Here geosite has no explicit data file, so the server downloads geosite.dat automatically at startup; offline check does not download.
 acl:
   rules:
     - outbound: reject

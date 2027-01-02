@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Hysteria-R">
+  <defs>
+    <linearGradient id="hr-logo" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#hr-logo)"/>
+  <path d="M19 47V17h14.6c6.4 0 10.9 3.8 10.9 9.6 0 4.3-2.3 7.4-6.2 8.8L46 47h-8.9l-6.9-9.6h-3.4V47H19Zm7.8-16h6.6c2.6 0 4.3-1.5 4.3-3.8s-1.7-3.7-4.3-3.7h-6.6V31Z" fill="#fff"/>
+  <circle cx="49.5" cy="14.5" r="3.2" fill="#fff" opacity=".95"/>
+  <path d="M49.5 14.5c-4.6 0-8.4 2.6-10.2 6.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".6"/>
+</svg>

@@ -1,11 +1,11 @@
-# SNI Guard 示例。详见 docs/tls.md。
-# tls.sniGuard 取值：
-#   dns-san（默认；空值等价）：要求 SNI 匹配证书 DNS SAN；证书没有任何 DNS SAN 时放行
-#   strict：始终要求 SNI 匹配证书 DNS/IP SAN
-#   disable：不检查 SNI（IP/无 SNI 自签测试时使用）
-# 注意：dns-san/strict 会拒绝无 SNI 的连接（rustls resolver 无法看到连接本地 IP；上游会回退本机 IP）。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check --server -c examples/sni-guard.yaml
+# SNI Guard example. See docs/guides/tls.md.
+# tls.sniGuard values:
+#   dns-san (default; empty is equivalent): require SNI to match the certificate DNS SAN; allow if the certificate has no DNS SAN at all
+#   strict: always require SNI to match the certificate DNS/IP SAN
+#   disable: do not check SNI (for IP/no-SNI self-signed tests)
+# Note: dns-san/strict reject connections without SNI (rustls's resolver cannot see the connection's local IP; upstream falls back to the local IP).
+# First run: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check --server -c examples/sni-guard.yaml
 listen: 127.0.0.1:8443
 tls:
   cert: server.crt

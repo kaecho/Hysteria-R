@@ -1,30 +1,30 @@
-# 自定义 resolver + 协议嗅探 + 出站（outbounds）示例。详见 docs/acl.md。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check --server -c examples/outbounds.yaml（不连接代理/目标）
-# 说明：127.0.0.1:1080 的 SOCKS5 代理与 127.0.0.1:8080 的 HTTP 代理仅为示例地址，运行前请替换或启动对应服务。
+# Custom resolver + protocol sniffing + outbounds example. See docs/guides/acl.md.
+# First run: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check --server -c examples/outbounds.yaml (does not connect to proxies/targets)
+# Note: the SOCKS5 proxy at 127.0.0.1:1080 and HTTP proxy at 127.0.0.1:8080 are example addresses only; replace them or start the corresponding services before running.
 listen: 127.0.0.1:8443
 tls:
   cert: server.crt
   key: server.key
-  sniGuard: disable        # 自签回环示例；生产按证书 SAN 使用默认 dns-san 或 strict
+  sniGuard: disable        # self-signed loopback example; in production, use default dns-san or strict matching the certificate SAN
 auth:
   type: password
   password: "replace-with-a-strong-password"
-# 自定义 DNS：先解析目标域名，再交给 ACL/出站；省略 type 时使用系统 DNS。
+# Custom DNS: resolve target domains first, then hand them to ACL/outbounds; when type is omitted, system DNS is used.
 resolver:
   type: udp
   udp:
     addr: 127.0.0.1:5353
     timeout: 2s
-  # type: tls / https 时可用 tls.sni / tls.insecure、https.sni / https.insecure
-# 协议嗅探：当客户端以 IP 连接时，从 HTTP Host 或 TLS/QUIC SNI 恢复域名后再匹配 ACL。
+  # for type: tls / https, tls.sni / tls.insecure and https.sni / https.insecure are available
+# Protocol sniffing: when a client connects by IP, recover the domain from HTTP Host or TLS/QUIC SNI before matching ACL.
 sniff:
   enable: true
   timeout: 2s
-  rewriteDomain: false      # true 时目标已是域名也改写
+  rewriteDomain: false      # when true, rewrite even if the target is already a domain
   tcpPorts: "80,443"
   udpPorts: "443"
-# 出站列表：ACL 通过 outbound 名称选择；内置 direct/reject；default = 第一个自定义出站（未配置时为 direct）。
+# Outbound list: ACL selects by outbound name; direct/reject are built in; default = the first custom outbound (or direct if none configured).
 outbounds:
   - name: proxy
     type: socks5
@@ -40,11 +40,11 @@ outbounds:
   - name: local-v4
     type: direct
     direct:
-      mode: "4"             # auto（默认）/ 4 / 6 / 46 / 64
-      bindIPv4: 127.0.0.1   # 可选：直连源地址
+      mode: "4"             # auto (default) / 4 / 6 / 46 / 64
+      bindIPv4: 127.0.0.1   # optional: direct source address
       # bindIPv6: "2001:db8::1"
-      # bindDevice: eth0    # 仅 Linux
-      # fastOpen: false     # 仅 Linux
+      # bindDevice: eth0    # Linux only
+      # fastOpen: false     # Linux only
 acl:
   rules:
     - outbound: proxy

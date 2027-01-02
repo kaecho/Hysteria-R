@@ -9,6 +9,8 @@
 #   make runtime-smoke   run the self-contained client/server smoke test
 #   make test-tooling    run the release-script self-tests
 #   make docker          build the local Docker image (Dockerfile, from source)
+#   make docs            build the VitePress documentation site (npm ci + docs:build)
+#   make docs-dev        serve the documentation site locally
 #
 # Override variables on the command line, e.g.:
 #   make package TARGET=linux-aarch64 OUT_DIR=target/dist VERSION=0.4.0
@@ -64,7 +66,7 @@ ifeq ($(MUSL),1)
 RELEASE_BINARY := target/$(MUSL_TRIPLE)/release/$(BINARY)
 endif
 
-.PHONY: help fmt clippy test test-network check build package package-musl checksums verify verify-all release-local release-local-musl runtime-smoke test-tooling docker clean
+.PHONY: help fmt clippy test test-network check build package package-musl checksums verify verify-all release-local release-local-musl runtime-smoke test-tooling docker docs docs-dev clean
 
 help:
 	@printf '%s\n' \
@@ -83,7 +85,9 @@ help:
 	  '  release-local-musl package-musl + SHA256SUMS + verify static musl archive' \
 	  '  verify-all         verify all seven release archives in $(OUT_DIR)/' \
 	  '  docker             docker build -t hysteria-r:$(VERSION) .' \
-	  '  clean              remove Cargo build output and $(OUT_DIR)/'
+	  '  docs               npm ci + VitePress build (docs/.vitepress/dist)' \
+	  '  docs-dev           serve the VitePress docs locally' \
+	  '  clean              remove Cargo build output, $(OUT_DIR)/ and docs build output'
 
 fmt:
 	$(CARGO) fmt --check
@@ -147,6 +151,13 @@ release-local-musl: package-musl
 docker:
 	$(DOCKER) build -t "hysteria-r:$(VERSION)" .
 
+docs:
+	npm ci --no-audit --no-fund
+	npm run docs:build
+
+docs-dev:
+	npm run docs:dev
+
 clean:
 	$(CARGO) clean
-	rm -rf "$(OUT_DIR)"
+	rm -rf "$(OUT_DIR)" docs/.vitepress/dist docs/.vitepress/cache

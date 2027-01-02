@@ -1,8 +1,8 @@
-# 端口跳跃客户端示例。先执行：
+# Port hopping client example. First run:
 #   ./target/release/hysteria-r cert --host localhost
-# 服务端推荐使用 examples/server-port-range.yaml（Linux 上自动监听 20000-20002 并安装重定向规则），
-# 或使用 examples/server.yaml 并手动把 UDP 20000-20002 重定向到 8443（见 docs/port-hopping.md）。
-# 校验：./target/release/hysteria-r check -c examples/port-hopping.yaml
+# For the server, we recommend examples/server-port-range.yaml (on Linux it listens on 20000-20002 automatically and installs redirect rules),
+# or use examples/server.yaml and manually redirect UDP 20000-20002 to 8443 (see docs/guides/port-hopping.md).
+# Check: ./target/release/hysteria-r check -c examples/port-hopping.yaml
 server: 127.0.0.1:20000-20002
 auth: "demo:local-demo-only"
 tls:
@@ -15,5 +15,5 @@ http:
 transport:
   type: udp
   udp:
-    # 固定间隔，默认 30s；也可改用 minHopInterval + maxHopInterval（均须 >= 5s，0s 视为未设置）
+    # fixed interval, default 30s; alternatively use minHopInterval + maxHopInterval (both must be >= 5s; 0s is treated as unset)
     hopInterval: 10s

@@ -1,27 +1,27 @@
-# Realms 服务端示例。详见 docs/realm.md。
-# 需要兼容 Hysteria Realms 的 rendezvous 服务（Hysteria-R 不内置 rendezvous 服务端）与 STUN 服务器。
-# 把下面的 rendezvous 地址、token、realmID 替换为真实值；客户端使用 examples/realm-client.yaml。
-# 注意：listen 为 realm URI 时不会绑定普通 QUIC 监听地址；mimic 与 Realms 互斥；不支持端口范围。
-# 先执行：./target/release/hysteria-r cert --host server.example.com
-# 校验：./target/release/hysteria-r check --server -c examples/realm-server.yaml（不联网）
+# Realms server example. See docs/guides/realm.md.
+# Requires a Hysteria Realms-compatible rendezvous service (Hysteria-R does not include a rendezvous server) and a STUN server.
+# Replace the rendezvous address, token, and realmID below with real values; the client uses examples/realm-client.yaml.
+# Note: when listen is a realm URI, no ordinary QUIC listen address is bound; mimic and Realms are mutually exclusive; port ranges are not supported.
+# First run: ./target/release/hysteria-r cert --host server.example.com
+# Check: ./target/release/hysteria-r check --server -c examples/realm-server.yaml (no network access)
 listen: "realm://replace-with-realm-token@rendezvous.example.com:443/my-realm?lport=4433"
 tls:
   cert: server.crt
   key: server.key
-  # 默认 sniGuard: dns-san；客户端 tls.sni 需与证书 SAN 匹配（如 server.example.com）
+  # default sniGuard: dns-san; the client tls.sni must match the certificate SAN (e.g. server.example.com)
 auth:
   type: password
   password: "replace-with-a-strong-password"
 realm:
-  # stunServers:                # 可选；URI 的 stun= 参数优先
+  # stunServers:                # optional; the URI's stun= parameter takes precedence
   #   - stun.example.com:3478
   stunTimeout: 4s
   punchTimeout: 10s
-  # heartbeatInterval: 25s      # 可选；默认按 rendezvous 返回的 session TTL 的一半
-  insecure: false               # 仅跳过 rendezvous HTTPS 证书校验
-  ipMode: dual                  # v4 / v6 / dual（默认 dual）
+  # heartbeatInterval: 25s      # optional; defaults to half the session TTL returned by rendezvous
+  insecure: false               # skips only rendezvous HTTPS certificate verification
+  ipMode: dual                  # v4 / v6 / dual (default dual)
   portMapping:
-    enabled: false              # 尽力尝试 NAT-PMP / PCP / UPnP IGD
+    enabled: false              # best-effort NAT-PMP / PCP / UPnP IGD
     timeout: 10s
     lifetime: 10m
 speedTest: true

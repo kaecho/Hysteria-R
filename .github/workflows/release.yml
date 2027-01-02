@@ -351,7 +351,7 @@ jobs:
             | macOS arm64 | `hysteria-r_${{ needs.prepare.outputs.version }}_macos_aarch64.tar.gz` | 原生 Apple Silicon 构建 |
             | Windows x86_64 | `hysteria-r_${{ needs.prepare.outputs.version }}_windows_x86_64.zip` | 原生 MSVC 构建 |
 
-            压缩包内包含 `hysteria-r`（Windows 为 `hysteria-r.exe`）、`README.md`、`LICENSE.upstream.md` 以及 `examples/server.yaml`、`examples/client.yaml` 示例配置。更多示例与专题文档见仓库 [examples](https://github.com/${{ github.repository }}/tree/main/examples) 与 [docs](https://github.com/${{ github.repository }}/tree/main/docs)。
+            压缩包内包含 `hysteria-r`（Windows 为 `hysteria-r.exe`）、`README.md`、`LICENSE.upstream.md` 以及 `examples/server.yaml`、`examples/client.yaml` 示例配置。完整文档见 [文档站](https://kaecho.github.io/Hysteria-R/)（[English](https://kaecho.github.io/Hysteria-R/) / [简体中文](https://kaecho.github.io/Hysteria-R/zh/)），更多示例见 [examples](https://github.com/${{ github.repository }}/tree/main/examples)。
 
             校验下载文件（`SHA256SUMS` 覆盖全部 7 个压缩包）：
 
@@ -377,7 +377,7 @@ jobs:
 
             - CI 在 Linux、macOS（arm64/x86_64）与 Windows（x86_64）上运行 `cargo test --release --locked`，并在各平台执行自包含的客户端/服务端运行时冒烟测试（证书生成、ping、speedtest、TCP/UDP 转发）。
             - Linux musl 产物在 CI 中以静态链接方式构建并验证（无 ELF 解释器），发布前由 `scripts/verify_release.py` 检查所有压缩包的格式、架构与校验和，并实际运行 Linux x86_64 的 glibc 与 musl 二进制。
-            - 完整用法、功能与限制见 [README](https://github.com/${{ github.repository }}#readme)。
+            - 完整用法、功能与限制见 [文档站](https://kaecho.github.io/Hysteria-R/)（[English](https://kaecho.github.io/Hysteria-R/) / [简体中文](https://kaecho.github.io/Hysteria-R/zh/)）与 [README](https://github.com/${{ github.repository }}#readme)。
 
       - name: Write job summary
         run: |

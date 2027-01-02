@@ -13,8 +13,12 @@ scripts
 tools
 Makefile
 README.md
+README.zh-CN.md
 CHANGELOG.md
 LICENSE.upstream.md
+package.json
+package-lock.json
+node_modules
 geoip.dat
 geosite.dat
 *.key

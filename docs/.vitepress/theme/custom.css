@@ -1,0 +1,260 @@
+/* Hysteria-R documentation theme */
+
+:root {
+  --vp-c-brand-1: #4f46e5;
+  --vp-c-brand-2: #4338ca;
+  --vp-c-brand-3: #3730a3;
+  --vp-c-brand-soft: rgba(79, 70, 229, 0.13);
+  --vp-c-brand-soft-2: rgba(79, 70, 229, 0.08);
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #4f46e5 15%, #0891b2 85%);
+  --vp-home-hero-image-background-image: linear-gradient(-45deg, rgba(99, 102, 241, 0.55), rgba(6, 182, 212, 0.55));
+  --vp-home-hero-image-filter: blur(64px);
+
+  --vp-font-family-base: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC',
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    'Liberation Mono', 'Courier New', monospace;
+}
+
+.dark {
+  --vp-c-brand-1: #a5b4fc;
+  --vp-c-brand-2: #818cf8;
+  --vp-c-brand-3: #6366f1;
+  --vp-c-brand-soft: rgba(129, 140, 248, 0.16);
+  --vp-c-brand-soft-2: rgba(129, 140, 248, 0.1);
+
+  --vp-home-hero-name-background: linear-gradient(120deg, #a5b4fc 15%, #67e8f9 85%);
+  --vp-home-hero-image-background-image: linear-gradient(-45deg, rgba(99, 102, 241, 0.7), rgba(6, 182, 212, 0.7));
+}
+
+/* Hero ------------------------------------------------------------------ */
+
+.VPHomeHero {
+  padding-top: 48px;
+}
+
+.VPHomeHero .container {
+  position: relative;
+}
+
+.VPHomeHero .main {
+  max-width: 640px;
+}
+
+.VPHomeHero .name {
+  letter-spacing: -0.02em;
+}
+
+.VPHomeHero .text {
+  letter-spacing: -0.02em;
+}
+
+.VPHomeHero .tagline {
+  max-width: 560px;
+}
+
+.VPHomeHero .image .image-bg {
+  opacity: 0.75;
+}
+
+.VPHomeHero .image img {
+  max-width: 340px;
+}
+
+@media (min-width: 960px) {
+  .VPHomeHero {
+    padding-top: 80px;
+    padding-bottom: 48px;
+  }
+
+  .VPHomeHero .image img {
+    max-width: 380px;
+  }
+}
+
+/* Features -------------------------------------------------------------- */
+
+.VPHomeFeatures {
+  padding-bottom: 16px;
+}
+
+.VPFeature {
+  border: 1px solid var(--vp-c-divider);
+  background: linear-gradient(180deg, var(--vp-c-bg-soft), var(--vp-c-bg));
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.25s ease;
+}
+
+.VPFeature.link:hover {
+  border-color: var(--vp-c-brand-1);
+  transform: translateY(-2px);
+  box-shadow: 0 16px 36px -24px rgba(79, 70, 229, 0.55);
+}
+
+.VPFeature .box {
+  padding: 22px 22px 20px;
+}
+
+.VPFeature .title {
+  font-size: 17px;
+  line-height: 1.4;
+}
+
+.VPFeature .details {
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.VPFeature .link-text-value {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.VPFeature .icon img {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+}
+
+/* Home content ---------------------------------------------------------- */
+
+.VPHome .vp-doc {
+  padding-bottom: 24px;
+}
+
+.VPHome .vp-doc.container {
+  max-width: 1152px;
+  margin: 0 auto;
+}
+
+.VPHome .vp-doc h2 {
+  margin-top: 56px;
+  border-top: 0;
+  font-size: 24px;
+  letter-spacing: -0.01em;
+}
+
+.VPHome .vp-doc h2:first-child {
+  margin-top: 24px;
+}
+
+.VPHome .home-lead {
+  max-width: 760px;
+  color: var(--vp-c-text-2);
+  font-size: 16px;
+  line-height: 1.75;
+}
+
+.VPHome .home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 20px 0 8px;
+}
+
+.VPHome .home-card {
+  display: block;
+  padding: 18px 20px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1);
+  text-decoration: none;
+  transition: border-color 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.VPHome .home-card:hover {
+  border-color: var(--vp-c-brand-1);
+  transform: translateY(-2px);
+  box-shadow: 0 16px 36px -24px rgba(79, 70, 229, 0.55);
+}
+
+.VPHome .home-card strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 15px;
+  color: var(--vp-c-brand-1);
+}
+
+.VPHome .home-card span {
+  display: block;
+  color: var(--vp-c-text-2);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.VPHome .home-cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+/* Documentation body ---------------------------------------------------- */
+
+.vp-doc blockquote {
+  margin: 16px 0;
+  padding: 12px 16px;
+  border-left: 3px solid var(--vp-c-brand-1);
+  border-radius: 0 8px 8px 0;
+  background: var(--vp-c-brand-soft-2);
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc blockquote > p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.vp-doc blockquote > p + p {
+  margin-top: 8px;
+}
+
+.vp-doc table {
+  font-size: 14px;
+}
+
+.vp-doc th {
+  background: var(--vp-c-bg-soft);
+  font-weight: 600;
+}
+
+.vp-doc code {
+  font-size: 0.86em;
+}
+
+.vp-doc .custom-block {
+  border-radius: 10px;
+}
+
+.vp-doc .custom-block-title {
+  font-weight: 600;
+}
+
+html[lang='zh-CN'] .vp-doc {
+  line-height: 1.75;
+}
+
+html[lang='zh-CN'] .VPFeature .title {
+  letter-spacing: 0;
+}
+
+/* Small screens --------------------------------------------------------- */
+
+@media (max-width: 640px) {
+  .VPHomeHero .name,
+  .VPHomeHero .text {
+    letter-spacing: -0.01em;
+  }
+
+  .VPHome .vp-doc h2 {
+    margin-top: 40px;
+    font-size: 21px;
+  }
+
+  .VPHome .home-grid {
+    grid-template-columns: 1fr;
+  }
+}

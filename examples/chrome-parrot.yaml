@@ -1,8 +1,8 @@
-# ChromeParrot 客户端示例。详见 docs/chrome-parrot.md。
-# 客户端默认启用 ChromeParrot（quic.disableChromeParrot 默认 false）；本示例显式关闭以演示回退到普通 Quinn/rustls 握手。
-# 如需默认 ChromeParrot，删除 quic.disableChromeParrot 一行即可。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check -c examples/chrome-parrot.yaml
+# ChromeParrot client example. See docs/guides/chrome-parrot.md.
+# ChromeParrot is enabled by default on the client (quic.disableChromeParrot defaults to false); this example explicitly disables it to demonstrate falling back to a plain Quinn/rustls handshake.
+# For the default ChromeParrot behavior, just delete the quic.disableChromeParrot line.
+# First run: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check -c examples/chrome-parrot.yaml
 server: 127.0.0.1:8443
 auth: "demo:local-demo-only"
 tls:

@@ -1,26 +1,26 @@
-# BBR 三档与带宽配置示例。详见 docs/bbr.md。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check --server -c examples/bbr-profile.yaml
-# 说明：congestion.bbrProfile 在自适应模式（未协商固定带宽，或 ignoreClientBandwidth）下生效；
-# 服务端控制下行发送，客户端控制上行发送；要让两个方向都使用同一档，请在客户端也配置相同的 congestion 块。
+# BBR profiles and bandwidth configuration example. See docs/guides/bbr.md.
+# First run: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check --server -c examples/bbr-profile.yaml
+# Note: congestion.bbrProfile takes effect in adaptive mode (no fixed bandwidth negotiated, or ignoreClientBandwidth);
+# the server controls downstream sending and the client controls upstream sending; to use the same profile in both directions, configure the same congestion block on the client.
 listen: 127.0.0.1:8443
 tls:
   cert: server.crt
   key: server.key
-  sniGuard: disable        # 自签回环示例；生产按证书 SAN 使用默认 dns-san 或 strict
+  sniGuard: disable        # self-signed loopback example; in production, use default dns-san or strict matching the certificate SAN
 auth:
   type: password
   password: "replace-with-a-strong-password"
-# 自适应 BBR：standard（默认）/ conservative / aggressive；type: reno 时忽略 bbrProfile。
+# Adaptive BBR: standard (default) / conservative / aggressive; bbrProfile is ignored when type is reno.
 congestion:
   type: bbr
   bbrProfile: conservative
-# 固定速率（Brutal 兼容）示例（取消注释启用；启用后 BBR profile 不参与发送控制）：
+# Fixed-rate (Brutal-compatible) example (uncomment to enable; once enabled, the BBR profile does not participate in send control):
 # bandwidth:
 #   up: 50 Mbps
 #   down: 100 Mbps
 #   disableLossCompensation: false
-# 服务端忽略客户端带宽声明、强制自适应（此时 BBR profile 生效）：
+# Server ignores client bandwidth declarations and forces adaptive mode (the BBR profile then takes effect):
 # ignoreClientBandwidth: true
 speedTest: true
 udpIdleTimeout: 60s

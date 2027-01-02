@@ -1,6 +1,6 @@
-# Gecko 混淆客户端示例（配合 examples/gecko-server.yaml 使用）。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 两端 obfs.gecko.password 必须一致；演示口令仅用于本地测试，部署时请替换。
+# Gecko obfuscation client example (use with examples/gecko-server.yaml).
+# First run: ./target/release/hysteria-r cert --host localhost
+# obfs.gecko.password must match on both ends; the demo passphrase is for local testing only, replace it in deployment.
 server: 127.0.0.1:8443
 auth: "demo:local-demo-only"
 tls:

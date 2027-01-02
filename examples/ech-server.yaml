@@ -1,16 +1,16 @@
-# 服务端 ECH 终止示例。详见 docs/ech.md。
-# 先准备证书（SAN 同时覆盖真实域名与公开域名）与 ECH 密钥：
+# Server-side ECH termination example. See docs/guides/ech.md.
+# First prepare a certificate (SAN covers both the real domain and the public name) and an ECH key:
 #   ./target/release/hysteria-r cert --host inner.example.com,public.example.com
 #   ./target/release/hysteria-r ech --public-name public.example.com -o ech.pem
-# 把 ech 子命令输出的 tls.ech（base64）配置到客户端（如 examples/ech-client.yaml 的对应值）。
-# 校验：./target/release/hysteria-r check --server -c examples/ech-server.yaml
-# 密钥轮换：将旧/新 ECH KEYS 条目合并到 ech.pem 后重启；服务端会把所有密钥作为 retry configs 下发。
+# Configure the tls.ech (base64) output of the ech subcommand on the client (e.g. the matching value in examples/ech-client.yaml).
+# Check: ./target/release/hysteria-r check --server -c examples/ech-server.yaml
+# Key rotation: merge old/new ECH KEYS entries into ech.pem and restart; the server advertises all keys as retry configs.
 listen: 127.0.0.1:18443
 tls:
   cert: server.crt
   key: server.key
-  # 默认 sniGuard: dns-san 要求证书 DNS SAN 覆盖客户端 tls.sni（这里是 inner.example.com）。
-  # 若使用 IP/无 SNI 客户端，请显式设置 sniGuard: disable。
+  # The default sniGuard: dns-san requires the certificate DNS SAN to cover the client tls.sni (inner.example.com here).
+  # If using IP/no-SNI clients, explicitly set sniGuard: disable.
 ech:
   keyPath: ech.pem
 auth:

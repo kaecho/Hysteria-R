@@ -1,16 +1,17 @@
-# GeoIP/GeoSite ACL 服务端示例。详见 docs/geoip.md。
-# 首次启动会自动从 Loyalsoldier/v2ray-rules-dat 下载 geoip.dat / geosite.dat 到当前目录；
-# 也可提前手动下载并保留下面的显式路径（显式路径不会自动更新）：
+# GeoIP/GeoSite ACL server example. See docs/guides/geoip.md.
+# This example uses explicit data files: download geoip.dat / geosite.dat from Loyalsoldier/v2ray-rules-dat first
+# (explicit paths are not downloaded or updated automatically):
 #   curl -L -o geoip.dat   https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
 #   curl -L -o geosite.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
-# 并生成证书：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check --server -c examples/geoip.yaml
-# 注意：check 离线不下载；显式路径缺失时会报错，可删除 geoip/geosite 两行改用自动下载。
+# Alternatively, delete the acl.geoip / acl.geosite lines to enable automatic download on first startup.
+# Generate a certificate: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check --server -c examples/geoip.yaml
+# Note: check is offline and does not download; missing explicit paths cause an error.
 listen: 127.0.0.1:8443
 tls:
   cert: server.crt
   key: server.key
-  sniGuard: disable        # 自签回环示例；生产按证书 SAN 使用默认 dns-san 或 strict
+  sniGuard: disable        # self-signed loopback example; in production, use default dns-san or strict matching the certificate SAN
 auth:
   type: userpass
   userpass:
@@ -18,10 +19,10 @@ auth:
 acl:
   geoip: geoip.dat
   geosite: geosite.dat
-  # 自动更新间隔，默认 7 天（仅自动下载模式生效）
+  # automatic update interval, default 7 days (only applies in automatic download mode)
   geoUpdateInterval: 168h
   inline:
-    # 规则按顺序首条命中；reject 放前面，白名单末尾用 reject(all)。
+    # Rules match in order, first hit wins; put reject rules first and end the whitelist with reject(all).
     - reject(geoip:private)
     - reject(geosite:category-ads-all)
     - reject(geosite:google@ads)

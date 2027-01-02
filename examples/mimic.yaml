@@ -1,25 +1,25 @@
-# Mimic（外部 eBPF TCP 伪装）示例。详见 docs/mimic.md。
-# 重要：Mimic 是外部程序（https://github.com/hack3ric/mimic），Hysteria-R 不内置也不下载它。
-# 运行前请安装 mimic 可执行文件（PATH 中或设置 mimic.path），并确保内核 eBPF 与权限可用。
-# 本示例为服务端配置；`check --server` 只校验字段，不会启动 mimic。
-# 启动 server 时会实际启动 mimic；缺少二进制会报 `mimic not found ...`。
-# 不兼容：端口跳跃/服务端端口范围、Realms（配置会报错）。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check --server -c examples/mimic.yaml
+# Mimic (external eBPF TCP masquerading) example. See docs/guides/mimic.md.
+# Important: Mimic is an external program (https://github.com/hack3ric/mimic); Hysteria-R neither bundles nor downloads it.
+# Install the mimic executable before running (in PATH or set mimic.path), and ensure kernel eBPF support and permissions are available.
+# This example is a server configuration; `check --server` only validates fields and does not start mimic.
+# Starting the server actually launches mimic; a missing binary reports `mimic not found ...`.
+# Incompatible with: port hopping/server port ranges, Realms (configuration reports an error).
+# First run: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check --server -c examples/mimic.yaml
 listen: 127.0.0.1:8443
 tls:
   cert: server.crt
   key: server.key
-  sniGuard: disable        # 自签回环示例；生产按证书 SAN 使用默认 dns-san 或 strict
+  sniGuard: disable        # self-signed loopback example; in production, use default dns-san or strict matching the certificate SAN
 auth:
   type: password
   password: "replace-with-a-strong-password"
 mimic:
   enabled: true
-  interface: ""            # 可选；空 = 按路由自动选择网卡
-  xdpMode: skb             # 可选：native 或 skb；空 = Mimic 默认
-  path: ""                 # 可选；空 = 从 PATH 查找 mimic
-  extraArgs: []            # 可选；追加到 `mimic run` 参数
+  interface: ""            # optional; empty = select the NIC automatically by route
+  xdpMode: skb             # optional: native or skb; empty = Mimic default
+  path: ""                 # optional; empty = look up mimic in PATH
+  extraArgs: []            # optional; appended to the `mimic run` arguments
 speedTest: true
 udpIdleTimeout: 60s
 acl:

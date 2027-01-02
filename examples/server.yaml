@@ -1,17 +1,17 @@
-# 默认服务端示例：仅限本地验证。部署时替换密码、证书、ACL 与监听地址。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check --server -c examples/server.yaml
+# Default server example: for local validation only. Replace the password, certificate, ACL, and listen address in deployment.
+# First run: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check --server -c examples/server.yaml
 #
-# 其它示例：
-#   - GeoIP/GeoSite ACL：examples/geoip.yaml、examples/acl-rules.yaml
-#   - 端口范围/自动防火墙：examples/server-port-range.yaml
-#   - TUN / Realms / ECH / Mimic / Masquerade 等见 examples/ 与 docs/。
+# Other examples:
+#   - GeoIP/GeoSite ACL: examples/geoip.yaml, examples/acl-rules.yaml
+#   - Port range/automatic firewall: examples/server-port-range.yaml
+#   - TUN / Realms / ECH / Mimic / Masquerade, etc.: see examples/ and the docs site https://kaecho.github.io/Hysteria-R/.
 listen: 127.0.0.1:8443
 tls:
   cert: server.crt
   key: server.key
-  # 自签回环示例显式关闭 SNI Guard，便于用任意 SNI/IP 做本地测试；
-  # 生产环境建议删除此行（默认 dns-san）或设为 strict，并确保证书 SAN 覆盖客户端 SNI。
+  # This self-signed loopback example explicitly disables SNI Guard to make local testing easy with any SNI/IP;
+  # in production, delete this line (default dns-san) or set it to strict, and ensure the certificate SAN covers the client SNI.
   sniGuard: disable
 auth:
   type: userpass

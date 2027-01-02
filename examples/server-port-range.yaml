@@ -1,15 +1,15 @@
-# 服务端端口范围 + 自动防火墙示例（Linux）。详见 docs/port-hopping.md。
-# 服务端监听 127.0.0.1:20000-20002：绑定首个端口 20000，并自动把 20001-20002 的 UDP 流量
-# 重定向到 20000（优先 nftables，其次 iptables；退出时清理）。需要 root 或 CAP_NET_ADMIN。
-# 客户端使用 examples/port-hopping.yaml；回环测试时 OUTPUT 流量也会被自动重定向。
-# 若不想自动管理防火墙，可把 listen 改为单端口并手动配置 REDIRECT/DNAT。
-# 先执行：./target/release/hysteria-r cert --host localhost
-# 校验：./target/release/hysteria-r check --server -c examples/server-port-range.yaml
+# Server port range + automatic firewall example (Linux). See docs/guides/port-hopping.md.
+# The server listens on 127.0.0.1:20000-20002: it binds the first port 20000 and automatically redirects
+# UDP traffic on 20001-20002 to 20000 (nftables preferred, then iptables; cleaned up on exit). Requires root or CAP_NET_ADMIN.
+# The client uses examples/port-hopping.yaml; during loopback tests, OUTPUT traffic is also redirected automatically.
+# If you do not want automatic firewall management, change listen to a single port and configure REDIRECT/DNAT manually.
+# First run: ./target/release/hysteria-r cert --host localhost
+# Check: ./target/release/hysteria-r check --server -c examples/server-port-range.yaml
 listen: 127.0.0.1:20000-20002
 tls:
   cert: server.crt
   key: server.key
-  sniGuard: disable        # 自签回环示例；生产按证书 SAN 使用默认 dns-san 或 strict
+  sniGuard: disable        # self-signed loopback example; in production, use default dns-san or strict matching the certificate SAN
 auth:
   type: password
   password: "demo-local-demo-only"

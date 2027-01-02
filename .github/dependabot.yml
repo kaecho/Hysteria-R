@@ -1,8 +1,9 @@
 version: 2
 
 # Keep the pinned GitHub Actions in .github/workflows up to date (including the
-# Docker actions used by the release image job). Cargo dependencies are managed
-# with the source changes instead (Cargo.lock is committed and CI builds with
+# Docker actions used by the release image job) and the VitePress docs
+# toolchain in package-lock.json. Cargo dependencies are managed with the
+# source changes instead (Cargo.lock is committed and CI builds with
 # --locked); Docker base images are pinned deliberately (rust:* matches the
 # Rust toolchain, debian:trixie-slim is the runtime baseline) and are not
 # updated automatically. Add a cargo ecosystem entry here if automated
@@ -20,3 +21,12 @@ updates:
       # The Rust toolchain is pinned together with the release matrix and
       # Dockerfile; bump it deliberately rather than through Dependabot.
       - dependency-name: 'dtolnay/rust-toolchain'
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docs-npm:
+        patterns:
+          - '*'

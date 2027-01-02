@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 420" role="img" aria-label="Hysteria-R">
+  <defs>
+    <linearGradient id="hr-hero-main" x1="120" y1="110" x2="300" y2="320" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#06b6d4"/>
+    </linearGradient>
+    <radialGradient id="hr-hero-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(210 210) rotate(90) scale(205)">
+      <stop stop-color="#6366f1" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#06b6d4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hr-hero-ring" x1="40" y1="40" x2="380" y2="380" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#818cf8"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+
+  <circle cx="210" cy="210" r="205" fill="url(#hr-hero-glow)"/>
+
+  <g fill="none" stroke="url(#hr-hero-ring)" stroke-linecap="round">
+    <circle cx="210" cy="210" r="168" stroke-width="1.5" stroke-dasharray="2 10" opacity=".55"/>
+    <ellipse cx="210" cy="210" rx="185" ry="92" stroke-width="1.5" opacity=".4" transform="rotate(-28 210 210)"/>
+    <ellipse cx="210" cy="210" rx="185" ry="92" stroke-width="1.5" opacity=".3" transform="rotate(34 210 210)"/>
+    <path d="M66 210a144 144 0 0 1 47-106" stroke-width="2.5" opacity=".75"/>
+    <path d="M354 210a144 144 0 0 1-47 106" stroke-width="2.5" opacity=".75"/>
+  </g>
+
+  <g>
+    <circle cx="66" cy="210" r="7" fill="#6366f1"/>
+    <circle cx="66" cy="210" r="14" fill="#6366f1" opacity=".18"/>
+    <circle cx="354" cy="210" r="7" fill="#06b6d4"/>
+    <circle cx="354" cy="210" r="14" fill="#06b6d4" opacity=".18"/>
+    <circle cx="120" cy="76" r="5" fill="#818cf8"/>
+    <circle cx="120" cy="76" r="11" fill="#818cf8" opacity=".18"/>
+    <circle cx="326" cy="330" r="5" fill="#22d3ee"/>
+    <circle cx="326" cy="330" r="11" fill="#22d3ee" opacity=".18"/>
+    <circle cx="318" cy="88" r="4" fill="#a5b4fc"/>
+    <circle cx="102" cy="324" r="4" fill="#67e8f9"/>
+  </g>
+
+  <g transform="translate(130 130) scale(2.5)">
+    <rect width="64" height="64" rx="15" fill="url(#hr-hero-main)"/>
+    <path d="M19 47V17h14.6c6.4 0 10.9 3.8 10.9 9.6 0 4.3-2.3 7.4-6.2 8.8L46 47h-8.9l-6.9-9.6h-3.4V47H19Zm7.8-16h6.6c2.6 0 4.3-1.5 4.3-3.8s-1.7-3.7-4.3-3.7h-6.6V31Z" fill="#fff"/>
+    <circle cx="49.5" cy="14.5" r="3.2" fill="#fff" opacity=".95"/>
+    <path d="M49.5 14.5c-4.6 0-8.4 2.6-10.2 6.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".6"/>
+  </g>
+</svg>

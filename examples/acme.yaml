@@ -1,26 +1,26 @@
-# ACME 自动证书服务端示例（HTTP-01）。详见 docs/acme.md。
-# 域名与邮箱仅为示例；部署时替换为真实域名，并确保 CA 能访问 challenge 端口（默认 TCP 80）。
-# DNS-01/通配符/ZeroSSL/EAB 示例见 examples/acme-dns01.yaml。
-# 校验：./target/release/hysteria-r check --server -c examples/acme.yaml
-# 启用 ACME 时不要再配置 tls.cert / tls.key（二者互斥）。
+# ACME automatic certificate server example (HTTP-01). See docs/guides/acme.md.
+# Domains and email are examples only; replace them with real values in deployment, and ensure the CA can reach the challenge port (default TCP 80).
+# See examples/acme-dns01.yaml for DNS-01/wildcard/ZeroSSL/EAB examples.
+# Check: ./target/release/hysteria-r check --server -c examples/acme.yaml
+# Do not configure tls.cert / tls.key when ACME is enabled (they are mutually exclusive).
 listen: :443
 acme:
   domains:
     - example.com
     - www.example.com
   email: admin@example.com
-  ca: letsencrypt        # letsencrypt（默认）/ staging / zerossl / 自定义 ACME directory URL
-  dir: acme              # 账号与证书缓存目录；未设置时可用 HYSTERIA_ACME_DIR，默认 acme
-  type: http             # http（HTTP-01）/ tls（TLS-ALPN-01）/ dns（DNS-01）
-  listenHost: ""         # 默认所有接口；可填 127.0.0.1 或公网 IP
+  ca: letsencrypt        # letsencrypt (default) / staging / zerossl / custom ACME directory URL
+  dir: acme              # account and certificate cache directory; when unset, HYSTERIA_ACME_DIR can be used; defaults to acme
+  type: http             # http (HTTP-01) / tls (TLS-ALPN-01) / dns (DNS-01)
+  listenHost: ""         # defaults to all interfaces; can be 127.0.0.1 or a public IP
   http:
-    altPort: 80          # HTTP-01 监听端口，默认 80；TLS-ALPN-01 用 tls.altPort（默认 443）
+    altPort: 80          # HTTP-01 listen port, default 80; TLS-ALPN-01 uses tls.altPort (default 443)
   # tls:
   #   altPort: 443
-  # caFile: /path/to/pebble.minica.pem   # 私有 ACME directory 的根证书（替代系统根）
-  # insecure: false                      # 仅测试用：跳过 ACME directory 证书校验
-  # 首次签发在 server 启动时同步完成（受 HYSTERIA_ACME_ISSUE_TIMEOUT 限制，默认 120s）；
-  # `server ready` 打印时证书已可用。
+  # caFile: /path/to/pebble.minica.pem   # root certificate for a private ACME directory (replaces system roots)
+  # insecure: false                      # testing only: skip ACME directory certificate verification
+  # The first issuance completes synchronously at server startup (bounded by HYSTERIA_ACME_ISSUE_TIMEOUT, default 120s);
+  # by the time `server up and running` is printed, the certificate is already available.
 auth:
   type: password
   password: "replace-with-a-strong-password"
