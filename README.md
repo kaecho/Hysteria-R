@@ -263,7 +263,7 @@ PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme_dns -- --
 
 ## CI/CD 与发布
 
-仓库：[kaecho/Hysteria-R](https://github.com/kaecho/Hysteria-R)。v0.4.0 的 CI 与发布工作流已在 GitHub 实际运行通过：Linux/macOS（arm64、x86_64）/Windows 运行时测试与冒烟、musl 静态构建、Docker、发布工具自测全部成功；Release 已发布 7 个归档 + `SHA256SUMS`，GHCR 多架构镜像 `ghcr.io/kaecho/hysteria-r:0.4.0`（含 `latest`）已推送并公开。v0.4.1 的 Release（[run 53145532438](https://github.com/kaecho/Hysteria-R/actions/runs/53145532438)）与 GHCR 镜像 `ghcr.io/kaecho/hysteria-r:0.4.1`（含 `latest`）已同样发布，CI 记录与 macOS 测试修复见[兼容性记录](docs/compatibility.md)。以下为配置与验证记录。
+仓库：[kaecho/Hysteria-R](https://github.com/kaecho/Hysteria-R)。v0.4.0 的 CI 与发布工作流已在 GitHub 实际运行通过：Linux/macOS（arm64、x86_64）/Windows 运行时测试与冒烟、musl 静态构建、Docker、发布工具自测全部成功；Release 已发布 7 个归档 + `SHA256SUMS`，GHCR 多架构镜像 `ghcr.io/kaecho/hysteria-r:0.4.0`（含 `latest`）已推送并公开。v0.4.1 的 Release（[run 53145532438](https://github.com/kaecho/Hysteria-R/actions/runs/53145532438)）与 GHCR 镜像 `ghcr.io/kaecho/hysteria-r:0.4.1`（含 `latest`）已同样发布，CI 记录与 macOS 测试修复见[兼容性记录](docs/compatibility.md)。v0.4.2 的 CI（[run 53270353427](https://github.com/kaecho/Hysteria-R/actions/runs/53270353427)）全部 job 通过（含 macOS arm64/x86_64、Windows、musl、Docker），Release（[run 53271715269](https://github.com/kaecho/Hysteria-R/actions/runs/53271715269)）与 GHCR 镜像 `ghcr.io/kaecho/hysteria-r:0.4.2`（含 `latest`）已发布；v0.4.2 的测试与发布验证见[兼容性记录](docs/compatibility.md)。以下为配置与验证记录。
 
 ### CI
 
