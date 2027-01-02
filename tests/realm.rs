@@ -5,7 +5,7 @@
 //! `Server` and `Client` are wired together through a realm URI.
 //!
 //! Official interop tests are `#[ignore]`d and require `HYSTERIA_OFFICIAL`
-//! pointing at the official Hysteria v2.14.1 binary:
+//! pointing at the official Hysteria v2.14.2 binary:
 //!
 //! ```text
 //! HYSTERIA_OFFICIAL=/tmp/hysteria-official \
@@ -1488,7 +1488,7 @@ async fn client_connect_error_is_reported() -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Official v2.14.1 interop tests
+// Official v2.14.2 interop tests
 // ---------------------------------------------------------------------------
 
 fn official_bin(test: &str) -> Result<Option<PathBuf>> {
@@ -1604,7 +1604,7 @@ async fn wait_port_open(addr: SocketAddr, timeout_dur: Duration) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn official_client_to_rust_server_realm() -> Result<()> {
     let Some(official) = official_bin("official_client_to_rust_server_realm")? else {
         return Ok(());
@@ -1651,7 +1651,7 @@ async fn official_client_to_rust_server_realm() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn rust_client_to_official_server_realm() -> Result<()> {
     let Some(official) = official_bin("rust_client_to_official_server_realm")? else {
         return Ok(());
@@ -1693,7 +1693,7 @@ async fn rust_client_to_official_server_realm() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn official_client_to_rust_server_realm_salamander() -> Result<()> {
     let Some(official) = official_bin("official_client_to_rust_server_realm_salamander")? else {
         return Ok(());

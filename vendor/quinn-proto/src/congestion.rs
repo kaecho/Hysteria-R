@@ -16,8 +16,21 @@ pub use new_reno::{NewReno, NewRenoConfig};
 /// Common interface for different congestion controllers
 pub trait Controller: Send + Sync {
     /// One or more packets were just sent
+    ///
+    /// `ack_eliciting` is true when the transmission contained at least one
+    /// ACK-eliciting (retransmittable) packet, and false for ACK-only
+    /// datagrams. Hysteria-R uses this to distinguish the receiving side's
+    /// ACK stream from real data transfers (upstream Hysteria v2.14.2 BBR
+    /// `onlyAcking`).
     #[allow(unused_variables)]
-    fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {}
+    fn on_sent(
+        &mut self,
+        now: Instant,
+        bytes: u64,
+        last_packet_number: u64,
+        ack_eliciting: bool,
+    ) {
+    }
 
     /// Packet deliveries were confirmed
     ///

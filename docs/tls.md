@@ -20,7 +20,7 @@ tls:
 
 ## SNI Guard（`tls.sniGuard`）
 
-SNI Guard 在 TLS 握手阶段检查客户端 `ClientHello` 的 SNI 是否被服务端证书覆盖，不匹配时拒绝握手（记录 `sni guard rejected connection: ...`）。上游 Hysteria v2.14.1 默认把未设置/空值当作 `dns-san`；Hysteria-R 从 v0.4.0 起保持相同默认值，YAML 键为 camelCase 的 `sniGuard`。
+SNI Guard 在 TLS 握手阶段检查客户端 `ClientHello` 的 SNI 是否被服务端证书覆盖，不匹配时拒绝握手（记录 `sni guard rejected connection: ...`）。上游 Hysteria v2.14.2 默认把未设置/空值当作 `dns-san`；Hysteria-R 从 v0.4.0 起保持相同默认值，YAML 键为 camelCase 的 `sniGuard`。
 
 | 取值 | 行为 |
 | --- | --- |
@@ -121,7 +121,7 @@ cargo test --release --locked --lib certloader -- --nocapture
 # mTLS
 cargo test --release --locked --test loopback mutual_tls -- --nocapture
 
-# 官方 v2.14.1 对照：SNI Guard strict/default/disable 与证书热更新
+# 官方 v2.14.2 对照：SNI Guard strict/default/disable 与证书热更新
 HYSTERIA_OFFICIAL=/tmp/hysteria-official \
   cargo test --release --locked --test interop_v04 -- --ignored --nocapture --test-threads=1
 ```

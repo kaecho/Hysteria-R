@@ -206,7 +206,7 @@ sniff:
   udpPorts: "443"      # 可选；省略/空 = 所有 UDP 端口
 ```
 
-> **注意字段名**：官方 Hysteria v2.14.1 的开关字段是 `sniff.enable`（`mapstructure:"enable"`），不是 `enabled`；`enabled` 只用于 `mimic.enabled` 与 `realm.portMapping.enabled`。官方配置加载器（viper）会静默忽略未知字段，因此写成 `sniff.enabled: true` 时官方服务端不会报错，但嗅探实际处于关闭状态。Hysteria-R 采用严格解析：遇到 `sniff.enabled` 会报错并提示 `did you mean sniff.enable?`，同时不会回显配置中的敏感值。
+> **注意字段名**：官方 Hysteria v2.14.2 的开关字段是 `sniff.enable`（`mapstructure:"enable"`），不是 `enabled`；`enabled` 只用于 `mimic.enabled` 与 `realm.portMapping.enabled`。官方配置加载器（viper）会静默忽略未知字段，因此写成 `sniff.enabled: true` 时官方服务端不会报错，但嗅探实际处于关闭状态。Hysteria-R 采用严格解析：遇到 `sniff.enabled` 会报错并提示 `did you mean sniff.enable?`，同时不会回显配置中的敏感值。
 
 - **TCP**：最多读取 64 KiB 或直到 `timeout`；识别 HTTP 请求头（`Host`）与 TLS ClientHello（SNI）；已读取的字节会原样转发给目标，不丢数据。无法识别时保持原目标。
 - **UDP**：解密 QUIC Initial 包（RFC 9001/9369）提取 ClientHello SNI；最多缓存前 8 个包（跨包 ClientHello 可恢复）；识别后把整个 UDP 会话的目标改写为嗅探到的域名（端口不变），客户端仍使用原始目标地址。无法识别时按原目标继续。

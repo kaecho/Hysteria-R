@@ -2,7 +2,7 @@
 
 Realms 是 Hysteria 2 的 UDP 打洞方案：客户端与服务端各自通过一个 HTTP(S) rendezvous（会合）服务交换地址，用 STUN 发现自己的公网 UDP 地址，随后在 NAT 上互相打洞，并把打洞成功的同一个 UDP socket 交给 QUIC。它适合两端都在 NAT 后、无法直接监听公网端口的场景；打洞失败时不会回退到中继。
 
-Hysteria-R 的客户端与服务端均实现了 Realms，地址格式、rendezvous 协议、STUN、`HYRLMv1` 打洞包、心跳/重注册与可选的网关端口映射与上游 Hysteria v2.14.1 对齐，并已与官方二进制完成双向互通（见[兼容性记录](compatibility.md)）。
+Hysteria-R 的客户端与服务端均实现了 Realms，地址格式、rendezvous 协议、STUN、`HYRLMv1` 打洞包、心跳/重注册与可选的网关端口映射与上游 Hysteria v2.14.2 对齐，并已与官方二进制完成双向互通（见[兼容性记录](compatibility.md)）。
 
 示例：[examples/realm-client.yaml](../examples/realm-client.yaml) 与 [examples/realm-server.yaml](../examples/realm-server.yaml)。
 
@@ -143,7 +143,7 @@ Rendezvous 协议端点（均以 `Authorization: Bearer` 认证）：
 # Rust 客户端 ↔ Rust 服务端（10 个常规用例；3 个官方互通用例 ignored）
 cargo test --release --locked --test realm -- --nocapture
 
-# 官方 v2.14.1 互通（3 个；需要 HYSTERIA_OFFICIAL）
+# 官方 v2.14.2 互通（3 个；需要 HYSTERIA_OFFICIAL）
 HYSTERIA_OFFICIAL=/tmp/hysteria-official \
   cargo test --release --locked --test realm -- --ignored --nocapture
 ```

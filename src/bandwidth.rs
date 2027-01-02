@@ -315,9 +315,9 @@ impl Hybrid {
 }
 
 impl Controller for Hybrid {
-    fn on_sent(&mut self, now: Instant, bytes: u64, n: u64) {
+    fn on_sent(&mut self, now: Instant, bytes: u64, n: u64, ack_eliciting: bool) {
         if self.rate() == 0 {
-            self.adaptive.on_sent(now, bytes, n);
+            self.adaptive.on_sent(now, bytes, n, ack_eliciting);
         }
     }
 

@@ -1,7 +1,13 @@
 use anyhow::{Result, ensure};
 use quinn::Endpoint;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet, time::timeout};
+
+/// HTTP/3 `NO_ERROR`, matching upstream `closeErrCodeOK`.
+const SHUTDOWN_CLOSE_CODE: u32 = 0x100;
+/// Upper bound on waiting for `CONNECTION_CLOSE` to be transmitted and active
+/// sessions to finish when shutting down.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 use crate::{
     acme::AcmeRuntime,
@@ -345,6 +351,21 @@ impl Server {
     }
 
     pub async fn run(self) -> Result<()> {
+        self.run_with_shutdown(std::future::pending()).await
+    }
+
+    /// Like [`run`](Self::run), but also shuts down cleanly when `shutdown`
+    /// resolves.
+    ///
+    /// On shutdown the server stops accepting new connections and sends a QUIC
+    /// `CONNECTION_CLOSE` (HTTP/3 `NO_ERROR`, 0x100) to every connected client
+    /// before closing the endpoint, matching upstream Hysteria v2.14.2. Clients
+    /// can then reconnect immediately after a server restart instead of waiting
+    /// for the QUIC idle timeout.
+    pub async fn run_with_shutdown<F>(self, shutdown: F) -> Result<()>
+    where
+        F: Future<Output = ()>,
+    {
         let Self {
             endpoint,
             state,
@@ -386,6 +407,7 @@ impl Server {
         if let Ok(addr) = endpoint.local_addr() {
             crate::log_info!("server up and running", "listen" => addr);
         }
+        let mut graceful_shutdown = false;
         let result = async {
             let mut tasks = JoinSet::new();
             let mut masq_tasks = JoinSet::new();
@@ -413,6 +435,7 @@ impl Server {
                 }
             };
             tokio::pin!(stats);
+            tokio::pin!(shutdown);
             loop {
                 tokio::select! {
                     result=&mut stats=>return result,
@@ -426,6 +449,37 @@ impl Server {
                             if let Err(e)=state.session(incoming).await{crate::log_debug!("session ended", "error" => e);}
                         });
                     }
+                    _=&mut shutdown=>{
+                        // Closing the endpoint sends CONNECTION_CLOSE to every
+                        // live connection; wait for those frames to go out and
+                        // for sessions to observe the close before returning.
+                        endpoint.close(SHUTDOWN_CLOSE_CODE.into(), b"");
+                        let drain_tasks = async {
+                            while let Some(done) = tasks.join_next().await {
+                                if let Err(error) = done
+                                    && !error.is_cancelled()
+                                {
+                                    crate::log_debug!(
+                                        "session task ended",
+                                        "error" => error.to_string()
+                                    );
+                                }
+                            }
+                        };
+                        let drain_idle = endpoint.wait_idle();
+                        if timeout(SHUTDOWN_GRACE, async {
+                            tokio::join!(drain_tasks, drain_idle);
+                        })
+                        .await
+                        .is_err()
+                        {
+                            crate::log_debug!("timed out waiting for clients to drain on shutdown");
+                        }
+                        tasks.abort_all();
+                        while tasks.join_next().await.is_some() {}
+                        graceful_shutdown = true;
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -435,6 +489,11 @@ impl Server {
         }
         if let Some(runtime) = &realm {
             runtime.close().await;
+        }
+        if graceful_shutdown {
+            // Match upstream's post-close lifecycle log (quic-go's Serve
+            // returns ErrServerClosed once the listener is closed).
+            crate::log_info!("server stopped", "error" => "quic: server closed");
         }
         result
     }

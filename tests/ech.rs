@@ -1,7 +1,7 @@
 //! ECH key handling and end-to-end tests.
 //!
 //! Rust <-> Rust ECH runs unconditionally. Tests that need the official
-//! Hysteria v2.14.1 binary are skipped unless `HYSTERIA_OFFICIAL` is set.
+//! Hysteria v2.14.2 binary are skipped unless `HYSTERIA_OFFICIAL` is set.
 //!
 //! ```text
 //! HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --test ech -- --nocapture

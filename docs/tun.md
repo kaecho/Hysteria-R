@@ -1,6 +1,6 @@
 # TUN 模式
 
-TUN 模式在客户端创建一块虚拟网卡，把系统流量（TCP、UDP、ICMP echo）从虚拟网卡接入 Hysteria-R 的 QUIC 隧道，实现全局或按网段代理。配置字段与语义对齐上游 Hysteria v2.14.1（`tun` 段），用户态 TCP/UDP 协议栈基于 `netstack-smoltcp`。
+TUN 模式在客户端创建一块虚拟网卡，把系统流量（TCP、UDP、ICMP echo）从虚拟网卡接入 Hysteria-R 的 QUIC 隧道，实现全局或按网段代理。配置字段与语义对齐上游 Hysteria v2.14.2（`tun` 段），用户态 TCP/UDP 协议栈基于 `netstack-smoltcp`。
 
 示例：[examples/tun.yaml](../examples/tun.yaml)。
 
@@ -126,4 +126,4 @@ cargo test --release --locked --test tun -- --nocapture
 - 自动路由只管理表 2022 与优先级 9000–9010；与现有策略路由冲突时会报错而不是覆盖。
 - 需要系统权限与 iproute2；容器中需额外授予 `/dev/net/tun` 与 `CAP_NET_ADMIN`。
 - 与 Mimic、Realms、端口跳跃、透明代理等客户端特性的组合未纳入自动化测试；生产使用前请自行验证。
-- 与官方 v2.14.1 服务端的互通由 `tests/interop_v04.rs::tun_official_server` 覆盖（嵌套 netns：官方服务端 + Rust TUN 客户端 TCP/UDP + SIGTERM 后路由清理）。
+- 与官方 v2.14.2 服务端的互通由 `tests/interop_v04.rs::tun_official_server` 覆盖（嵌套 netns：官方服务端 + Rust TUN 客户端 TCP/UDP + SIGTERM 后路由清理）。

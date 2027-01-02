@@ -651,7 +651,7 @@ fn resolve_logging(cli: &mut Cli, args: &[String]) {
     }
 }
 
-async fn execute(cli: Cli) -> Result<()> {
+async fn execute(cli: Cli, shutdown: tokio::sync::watch::Receiver<bool>) -> Result<()> {
     let Cli {
         config: path,
         log_level,
@@ -692,12 +692,13 @@ async fn execute(cli: Cli) -> Result<()> {
             if !disable_update {
                 spawn_update_check();
             }
-            Client::new(cfg)
+            let client = Client::new(cfg)
                 .await
-                .context("failed to initialize client")?
-                .run()
-                .await
-                .context("failed to run client")?;
+                .context("failed to initialize client")?;
+            tokio::select! {
+                result = client.run() => result.context("failed to run client")?,
+                _ = wait_for_shutdown(shutdown) => {}
+            }
         }
         Command::Server(args) => {
             hysteria_r::log_info!("server mode");
@@ -708,7 +709,10 @@ async fn execute(cli: Cli) -> Result<()> {
             let server = Server::bind(cfg)
                 .await
                 .context("failed to initialize server")?;
-            server.run().await.context("failed to serve")?;
+            server
+                .run_with_shutdown(wait_for_shutdown(shutdown))
+                .await
+                .context("failed to serve")?;
         }
         Command::Cert {
             host,
@@ -743,24 +747,31 @@ async fn execute(cli: Cli) -> Result<()> {
             println!("configuration valid");
         }
         Command::Ping { address } => {
-            hysteria_r::log_info!("ping mode");
-            let cfg = config::load(&profile(path)).context("failed to load client config")?;
-            let client = Client::new(cfg)
-                .await
-                .context("failed to initialize client")?;
-            if let Some(address) = address {
-                hysteria_r::log_info!("connecting", "addr" => &address);
-                let started = Instant::now();
-                let _tunnel = client.tcp(&address).await.context("failed to connect")?;
-                let elapsed = started.elapsed();
-                hysteria_r::log_info!(
-                    "connected",
-                    "time" => format!("{:.3?}", elapsed)
-                );
-                println!("TCP connect {:.2} ms", elapsed.as_secs_f64() * 1000.);
-            } else {
-                let rtt = client.rtt().await.context("failed to connect")?;
-                println!("RTT {:.2} ms", rtt.as_secs_f64() * 1000.);
+            let ping = async {
+                hysteria_r::log_info!("ping mode");
+                let cfg = config::load(&profile(path)).context("failed to load client config")?;
+                let client = Client::new(cfg)
+                    .await
+                    .context("failed to initialize client")?;
+                if let Some(address) = address {
+                    hysteria_r::log_info!("connecting", "addr" => &address);
+                    let started = Instant::now();
+                    let _tunnel = client.tcp(&address).await.context("failed to connect")?;
+                    let elapsed = started.elapsed();
+                    hysteria_r::log_info!(
+                        "connected",
+                        "time" => format!("{:.3?}", elapsed)
+                    );
+                    println!("TCP connect {:.2} ms", elapsed.as_secs_f64() * 1000.);
+                } else {
+                    let rtt = client.rtt().await.context("failed to connect")?;
+                    println!("RTT {:.2} ms", rtt.as_secs_f64() * 1000.);
+                }
+                anyhow::Ok(())
+            };
+            tokio::select! {
+                result = ping => result?,
+                _ = wait_for_shutdown(shutdown) => {}
             }
         }
         Command::Share { notext, qr } => {
@@ -781,51 +792,59 @@ async fn execute(cli: Cli) -> Result<()> {
             skip_upload,
             use_bytes,
         } => {
-            hysteria_r::log_info!("speed test mode");
-            ensure!(!(skip_upload && skip_download), "both directions disabled");
-            let duration = humantime::parse_duration(&duration).context("invalid --duration")?;
-            ensure!(!duration.is_zero(), "--duration must be positive");
-            let size_based = data_size.unwrap_or(0) > 0;
-            let bytes = data_size.unwrap_or(0);
-            let cfg = config::load(&profile(path)).context("failed to load client config")?;
-            let client = Client::new(cfg)
-                .await
-                .context("failed to initialize client")?;
-            for (name, upload, skip) in [
-                ("download", false, skip_download),
-                ("upload", true, skip_upload),
-            ] {
-                if skip {
-                    continue;
+            let speedtest = async {
+                hysteria_r::log_info!("speed test mode");
+                ensure!(!(skip_upload && skip_download), "both directions disabled");
+                let duration =
+                    humantime::parse_duration(&duration).context("invalid --duration")?;
+                ensure!(!duration.is_zero(), "--duration must be positive");
+                let size_based = data_size.unwrap_or(0) > 0;
+                let bytes = data_size.unwrap_or(0);
+                let cfg = config::load(&profile(path)).context("failed to load client config")?;
+                let client = Client::new(cfg)
+                    .await
+                    .context("failed to initialize client")?;
+                for (name, upload, skip) in [
+                    ("download", false, skip_download),
+                    ("upload", true, skip_upload),
+                ] {
+                    if skip {
+                        continue;
+                    }
+                    hysteria_r::log_info!("performing {name} test");
+                    let (transferred, elapsed) = if size_based {
+                        let elapsed = client
+                            .speed_test(upload, bytes)
+                            .await
+                            .with_context(|| format!("{name} test failed"))?;
+                        (u64::from(bytes), elapsed)
+                    } else {
+                        client
+                            .speed_test_duration(upload, duration)
+                            .await
+                            .with_context(|| format!("{name} test failed"))?
+                    };
+                    let speed = format_speed(transferred, elapsed, use_bytes);
+                    hysteria_r::log_info!(
+                        format!("{name} complete"),
+                        "bytes" => transferred,
+                        "speed" => &speed
+                    );
+                    let rate = transferred as f64 / elapsed.as_secs_f64().max(1e-9) / 1e6;
+                    if use_bytes {
+                        println!("{name} {rate:.2} MB/s");
+                    } else {
+                        println!("{name} {:.2} Mbps", rate * 8.);
+                    }
+                    hysteria_r::log_info!("{name} test complete");
                 }
-                hysteria_r::log_info!("performing {name} test");
-                let (transferred, elapsed) = if size_based {
-                    let elapsed = client
-                        .speed_test(upload, bytes)
-                        .await
-                        .with_context(|| format!("{name} test failed"))?;
-                    (u64::from(bytes), elapsed)
-                } else {
-                    client
-                        .speed_test_duration(upload, duration)
-                        .await
-                        .with_context(|| format!("{name} test failed"))?
-                };
-                let speed = format_speed(transferred, elapsed, use_bytes);
-                hysteria_r::log_info!(
-                    format!("{name} complete"),
-                    "bytes" => transferred,
-                    "speed" => &speed
-                );
-                let rate = transferred as f64 / elapsed.as_secs_f64().max(1e-9) / 1e6;
-                if use_bytes {
-                    println!("{name} {rate:.2} MB/s");
-                } else {
-                    println!("{name} {:.2} Mbps", rate * 8.);
-                }
-                hysteria_r::log_info!("{name} test complete");
+                hysteria_r::log_info!("speed test complete");
+                anyhow::Ok(())
+            };
+            tokio::select! {
+                result = speedtest => result?,
+                _ = wait_for_shutdown(shutdown) => {}
             }
-            hysteria_r::log_info!("speed test complete");
         }
         Command::Ech {
             public_name,
@@ -907,9 +926,12 @@ async fn execute(cli: Cli) -> Result<()> {
                 print!("{}", report.render());
             }
         },
-        Command::CheckUpdate => check_update(true)
-            .await
-            .context("failed to check for updates")?,
+        Command::CheckUpdate => {
+            tokio::select! {
+                result = check_update(true) => result.context("failed to check for updates")?,
+                _ = wait_for_shutdown(shutdown) => {}
+            }
+        }
         Command::Version => println!("hysteria-r {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
@@ -947,13 +969,16 @@ async fn main() {
     let args: Vec<String> = env::args().collect();
     let mut cli = Cli::parse();
     resolve_logging(&mut cli, &args);
-    let result = tokio::select! {
-        result=execute(cli)=>result,
-        _=shutdown_signal()=>{
-            hysteria_r::log_info!("received signal, shutting down gracefully");
-            Ok(())
-        }
-    };
+    // Listen for signals once and broadcast to whichever long-running command
+    // is active. The server uses it to notify connected clients before exiting;
+    // other commands stop promptly or drop their resources as before.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        hysteria_r::log_info!("received signal, shutting down gracefully");
+        let _ = shutdown_tx.send(true);
+    });
+    let result = execute(cli, shutdown_rx).await;
     if let Err(err) = result {
         let mut chain = err.chain();
         let top = chain.next().map(ToString::to_string).unwrap_or_default();
@@ -967,8 +992,20 @@ async fn main() {
     }
 }
 
-/// Wait for Ctrl-C or, on Unix, SIGTERM so TUN routes and firewall rules are
-/// cleaned up by the normal drop paths.
+/// Resolve once the process received Ctrl-C or, on Unix, SIGTERM.
+async fn wait_for_shutdown(mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    if *shutdown.borrow() {
+        return;
+    }
+    while shutdown.changed().await.is_ok() {
+        if *shutdown.borrow() {
+            return;
+        }
+    }
+}
+
+/// Wait for Ctrl-C or, on Unix, SIGTERM so the server can notify clients and
+/// TUN routes and firewall rules are cleaned up by the normal drop paths.
 async fn shutdown_signal() {
     #[cfg(unix)]
     {

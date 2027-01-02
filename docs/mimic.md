@@ -1,6 +1,6 @@
 # Mimic（eBPF 流量伪装）
 
-[Mimic](https://github.com/hack3ric/mimic) 是一个外部 eBPF 程序，把 Hysteria 的 UDP 流在内核中改写为看起来像 TCP 的连接（TCP 握手/状态机伪装）。Hysteria-R 集成 Mimic 的方式与上游 Hysteria v2.14.1 一致：根据已知的服务端/客户端地址生成过滤器，启动 `mimic` 子进程、等待其挂载完成，并在 Hysteria-R 退出时停止它。
+[Mimic](https://github.com/hack3ric/mimic) 是一个外部 eBPF 程序，把 Hysteria 的 UDP 流在内核中改写为看起来像 TCP 的连接（TCP 握手/状态机伪装）。Hysteria-R 集成 Mimic 的方式与上游 Hysteria v2.14.2 一致：根据已知的服务端/客户端地址生成过滤器，启动 `mimic` 子进程、等待其挂载完成，并在 Hysteria-R 退出时停止它。
 
 > **Mimic 二进制与内核支持由运维负责**：Hysteria-R 不包含、不下载也不编译 Mimic。使用前请按 Mimic 项目文档安装 `mimic` 可执行文件（并确保所需 eBPF/内核模块/权限可用）。本仓库的自动化测试只使用假 `mimic` 脚本验证进程管理与过滤器生成，**未对真实 Mimic 做端到端验证**。
 
@@ -47,7 +47,7 @@ mimic run <interface> -f <filter> [-f <filter>...] [--xdp-mode native|skb] [extr
 
 启动与生命周期：
 
-1. 解析 `mimic.path`/`PATH` 与网卡；若 `HYSTERIA_MIMIC_RUNTIME_DIR`（默认 `/run/mimic`）下已有存活实例的锁文件且其过滤器覆盖本次所需过滤器，则直接复用该实例（不重复启动）；若已有实例但不覆盖所需过滤器则报错。
+1. 解析客户端/服务端地址（客户端 `server` 为 `hysteria2://`/`hy2://` 分享链接时先展开 URI，v0.4.2 起与上游 #1768 一致），再解析 `mimic.path`/`PATH` 与网卡；若 `HYSTERIA_MIMIC_RUNTIME_DIR`（默认 `/run/mimic`）下已有存活实例的锁文件且其过滤器覆盖本次所需过滤器，则直接复用该实例（不重复启动）；若已有实例但不覆盖所需过滤器则报错。
 2. 启动子进程，stderr 逐行以 `mimic: ...` 记录；最多等待 10 秒，直到运行时目录出现该 PID 的锁文件（`*_<ifindex>.lock`）。
 3. 启动失败（二进制缺失、立即退出、超时、过滤器不覆盖）会清理并返回错误；运行中意外退出会记录 `mimic: exited unexpectedly: ...`。
 4. 停止时先发送 `SIGINT` 让 Mimic 卸载 BPF 程序，等待最多 5 秒后强制终止；`Instance` 被丢弃时也会尝试终止子进程。服务端/客户端退出流程会显式关闭 Mimic。
@@ -73,7 +73,7 @@ mimic run <interface> -f <filter> [-f <filter>...] [--xdp-mode native|skb] [extr
 cargo test --release --locked --test mimic -- --nocapture
 ```
 
-本机实测 `tests/mimic.rs` **2 passed**（约 0.2s）：`starts_waits_for_lock_and_stops` 用假 `mimic` 验证过滤器推导、锁文件等待、stderr 转发、`SIGINT` 停止与锁清理；`rejects_missing_binary` 验证缺失二进制报错。未安装真实 Mimic，因此没有真实 eBPF 挂载/流量伪装测试。
+本机实测 `tests/mimic.rs` **3 passed**（约 0.4s）：`starts_waits_for_lock_and_stops` 用假 `mimic` 验证过滤器推导、锁文件等待、stderr 转发、`SIGINT` 停止与锁清理；`rejects_missing_binary` 验证缺失二进制报错；`client_starts_mimic_with_share_uri_server` 验证 `server` 为 `hysteria2://`/`hy2://` 分享链接时客户端可启动并生成 `remote=127.0.0.1:58000` 过滤器（v0.4.2）。未安装真实 Mimic，因此没有真实 eBPF 挂载/流量伪装测试。
 
 ## 限制
 

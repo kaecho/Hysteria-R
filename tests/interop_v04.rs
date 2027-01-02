@@ -1,4 +1,4 @@
-//! v0.4 official Hysteria v2.14.1 interoperability coverage.
+//! v0.4 official Hysteria v2.14.2 interoperability coverage.
 //!
 //! Complements `tests/interop.rs`, `tests/interop_ech.rs`, `tests/interop_netops.rs`,
 //! `tests/chrome_parrot.rs`, `tests/ech.rs`, and `tests/realm.rs` with the
@@ -21,7 +21,7 @@
 //!   graceful SIGTERM cleanup of the TUN interface/rules/routes.
 //!
 //! Every test is `#[ignore]`d and skipped unless `HYSTERIA_OFFICIAL` points at
-//! a local official Hysteria v2.14.1 binary:
+//! a local official Hysteria v2.14.2 binary:
 //!
 //! ```text
 //! HYSTERIA_OFFICIAL=/tmp/hysteria-official \
@@ -61,7 +61,7 @@ const ECH_PUBLIC: &str = "public.example.test";
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn sni_guard_official_client() -> Result<()> {
     let name = "sni_guard_official_client";
     let Some(official) = official_bin(name)? else {
@@ -190,7 +190,7 @@ async fn sni_guard_official_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn sni_guard_official_server_rust_client() -> Result<()> {
     let name = "sni_guard_official_server_rust_client";
     let Some(official) = official_bin(name)? else {
@@ -264,7 +264,7 @@ async fn sni_guard_official_server_rust_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn static_cert_hot_reload_official_client() -> Result<()> {
     let name = "static_cert_hot_reload_official_client";
     let Some(official) = official_bin(name)? else {
@@ -398,7 +398,7 @@ async fn static_cert_hot_reload_official_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn masquerade_proxy_and_http_listeners_official_client() -> Result<()> {
     let name = "masquerade_proxy_and_http_listeners_official_client";
     let Some(official) = official_bin(name)? else {
@@ -568,7 +568,7 @@ async fn masquerade_proxy_and_http_listeners_official_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn chrome_parrot_modes_tcp_udp_forwarding() -> Result<()> {
     let name = "chrome_parrot_modes_tcp_udp_forwarding";
     let Some(official) = official_bin(name)? else {
@@ -717,13 +717,13 @@ async fn chrome_parrot_modes_tcp_udp_forwarding() -> Result<()> {
 fn official_bin(test: &str) -> Result<Option<PathBuf>> {
     let Some(raw) = std::env::var_os("HYSTERIA_OFFICIAL") else {
         eprintln!(
-            "SKIP {test}: HYSTERIA_OFFICIAL is not set; point it at a local official Hysteria v2.14.1 binary to run interop tests"
+            "SKIP {test}: HYSTERIA_OFFICIAL is not set; point it at a local official Hysteria v2.14.2 binary to run interop tests"
         );
         return Ok(None);
     };
     if raw.is_empty() {
         eprintln!(
-            "SKIP {test}: HYSTERIA_OFFICIAL is empty; point it at a local official Hysteria v2.14.1 binary to run interop tests"
+            "SKIP {test}: HYSTERIA_OFFICIAL is empty; point it at a local official Hysteria v2.14.2 binary to run interop tests"
         );
         return Ok(None);
     }
@@ -1038,10 +1038,15 @@ async fn start_rust_server(dir: &Path, yaml: &str, tag: &str) -> Result<(SocketA
     loop {
         let text = proc.log_text();
         if let Some(addr) = text.lines().find_map(|line| {
-            if !line.contains("server up and running") {
+            // Match the exact lifecycle message: "masquerade HTTP server up
+            // and running" also contains the substring.
+            let mut parts = line.splitn(4, '\t');
+            let _time = parts.next()?;
+            let _level = parts.next()?;
+            if parts.next()? != "server up and running" {
                 return None;
             }
-            let fields = line.rsplit('\t').next()?;
+            let fields = parts.next()?;
             let value: serde_json::Value = serde_json::from_str(fields).ok()?;
             value.get("listen")?.as_str()?.parse::<SocketAddr>().ok()
         }) {
@@ -1514,7 +1519,7 @@ impl Drop for Pebble {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary and Pebble"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary and Pebble"]
 async fn acme_ech_official_client() -> Result<()> {
     let name = "acme_ech_official_client";
     let Some(official) = official_bin(name)? else {

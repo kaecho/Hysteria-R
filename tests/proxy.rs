@@ -669,7 +669,7 @@ async fn socks_udp_fragments_are_dropped_like_upstream() -> Result<()> {
         let reply = read::<10>(&mut control).await?;
         assert_eq!(reply[..8], [5, 0, 0, 1, 127, 0, 0, 1]);
         let relay = ("127.0.0.1", u16::from_be_bytes([reply[8], reply[9]]));
-        // FRAG=1 is ignored (no reassembly), matching upstream v2.14.1.
+        // FRAG=1 is ignored (no reassembly), matching upstream v2.14.2.
         let mut fragment = vec![0, 0, 1, 1, 127, 0, 0, 1];
         fragment.extend_from_slice(&origin.local_addr()?.port().to_be_bytes());
         fragment.extend_from_slice(b"frag");

@@ -155,7 +155,18 @@ pub fn client_tls_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quinn::ConnectionIdGenerator as _;
+    use crate::config::{ClientConfig, ClientTls, Quic};
+    use quinn::{
+        AsyncUdpSocket, ConnectionIdGenerator as _, Runtime as _, TokioRuntime, UdpPoller,
+        udp::{RecvMeta, Transmit},
+    };
+    use std::{
+        io::{self, IoSliceMut},
+        net::SocketAddr,
+        pin::Pin,
+        sync::Mutex,
+        task::{Context as TaskContext, Poll},
+    };
 
     #[test]
     fn provider_order_matches_chrome() {
@@ -183,5 +194,117 @@ mod tests {
         let mut generator = ChromeZeroLengthCidGenerator;
         assert!(generator.generate_cid().is_empty());
         assert_eq!(generator.cid_len(), 0);
+    }
+
+    #[derive(Debug)]
+    struct RecordingSocket {
+        inner: Arc<dyn AsyncUdpSocket>,
+        ecn: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl AsyncUdpSocket for RecordingSocket {
+        fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+            self.inner.clone().create_io_poller()
+        }
+
+        fn try_send(&self, transmit: &Transmit<'_>) -> io::Result<()> {
+            self.ecn.lock().unwrap().push(transmit.ecn.is_some());
+            self.inner.try_send(transmit)
+        }
+
+        fn poll_recv(
+            &self,
+            cx: &mut TaskContext<'_>,
+            bufs: &mut [IoSliceMut<'_>],
+            meta: &mut [RecvMeta],
+        ) -> Poll<io::Result<usize>> {
+            self.inner.poll_recv(cx, bufs, meta)
+        }
+
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            self.inner.local_addr()
+        }
+
+        fn max_receive_segments(&self) -> usize {
+            self.inner.max_receive_segments()
+        }
+
+        fn may_fragment(&self) -> bool {
+            self.inner.may_fragment()
+        }
+    }
+
+    /// Upstream Hysteria v2.14.2 stops marking packets with ECN when ChromeParrot
+    /// is enabled (Chrome does not send ECN marks). A plain client still marks
+    /// packets, which acts as the control.
+    #[tokio::test]
+    async fn chrome_parrot_client_sends_no_ecn_marks() {
+        for (chrome_parrot, expect_ecn) in [(true, false), (false, true)] {
+            let cfg = ClientConfig {
+                server: "127.0.0.1:9".into(),
+                auth: "test".into(),
+                tls: ClientTls {
+                    sni: "localhost".into(),
+                    ..Default::default()
+                },
+                quic: Quic {
+                    disable_chrome_parrot: !chrome_parrot,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let raw = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind UDP socket");
+            raw.set_nonblocking(true).expect("set nonblocking");
+            let inner = TokioRuntime.wrap_udp_socket(raw).expect("wrap UDP socket");
+            let ecn = Arc::new(Mutex::new(Vec::new()));
+            let socket = Arc::new(RecordingSocket {
+                inner,
+                ecn: ecn.clone(),
+            });
+            let mut endpoint = quinn::Endpoint::new_with_abstract_socket(
+                endpoint_config_for(&cfg),
+                None,
+                socket,
+                Arc::new(TokioRuntime),
+            )
+            .expect("create endpoint");
+            endpoint.set_default_client_config(
+                crate::transport::client_config(&cfg).expect("build client config"),
+            );
+            let connecting = endpoint
+                .connect("127.0.0.1:9".parse().expect("destination"), "localhost")
+                .expect("start connect");
+            // No server answers; the Initial flight is still sent through the
+            // recording socket by the connection driver. Wait for the first
+            // datagram instead of a fixed delay so slow runners do not race the
+            // send, then give the rest of the flight time to leave.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while ecn.lock().unwrap().is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "chrome_parrot={chrome_parrot}: no datagrams recorded within 5s"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(connecting);
+            endpoint.close(0u32.into(), b"");
+            let seen = ecn.lock().unwrap().clone();
+            assert!(
+                !seen.is_empty(),
+                "chrome_parrot={chrome_parrot}: no datagrams recorded"
+            );
+            if expect_ecn {
+                assert!(
+                    seen.iter().any(|&marked| marked),
+                    "plain client sent no ECN-marked packets: {seen:?}"
+                );
+            } else {
+                assert!(
+                    seen.iter().all(|&marked| !marked),
+                    "ChromeParrot client sent ECN-marked packets: {seen:?}"
+                );
+            }
+        }
     }
 }

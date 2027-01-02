@@ -1663,6 +1663,50 @@ mod tests {
     }
 
     #[test]
+    fn share_uri_host_names_are_not_mistaken_for_uris() {
+        // Upstream #1768: `hysteria2:4443` is a plain host:port, not a URI.
+        for (input, host, port, auth) in [
+            ("hysteria2://pw@127.0.0.1:8443/", "127.0.0.1", 8443, "pw"),
+            ("hysteria2://pw@hysteria2:8443/", "hysteria2", 8443, "pw"),
+            ("hy2://pw@hy2:8443/", "hy2", 8443, "pw"),
+            ("hysteria2:4443", "hysteria2", 4443, "pw"),
+            ("hy2:4443", "hy2", 4443, "pw"),
+        ] {
+            let mut c = ClientConfig {
+                server: input.into(),
+                auth: "pw".into(),
+                ..Default::default()
+            };
+            c.normalize().unwrap();
+            assert_eq!(c.server_host, host, "{input}");
+            assert_eq!(c.server_ports, vec![port], "{input}");
+            assert_eq!(c.auth, auth, "{input}");
+        }
+
+        // Re-normalizing an expanded URI (as mimic setup used to do) must keep
+        // the same host and port.
+        for input in [
+            "hysteria2://pw@127.0.0.1:8443/",
+            "hysteria2://pw@hysteria2:8443/",
+            "hy2://pw@hy2:8443/",
+        ] {
+            let mut c = ClientConfig {
+                server: input.into(),
+                auth: "pw".into(),
+                ..Default::default()
+            };
+            c.normalize().unwrap();
+            let first = (c.server_host.clone(), c.server_ports.clone());
+            c.normalize().unwrap();
+            assert_eq!(
+                (c.server_host.clone(), c.server_ports.clone()),
+                first,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_invalid_hop_intervals() {
         let base = |udp: TransportUdp| ClientConfig {
             server: "example.com:20000-20001".into(),

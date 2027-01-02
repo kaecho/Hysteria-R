@@ -26,7 +26,7 @@ bandwidth:
 
 ## BBR 三档（`congestion.bbrProfile`）
 
-实现位于 [src/bbr.rs](../src/bbr.rs)，状态机与参数来自上游 Hysteria v2.14.1 的 `core/internal/congestion/bbr`（`configForProfile`/`applyProfile`），并适配 Quinn 的 `Controller` 回调。
+实现位于 [src/bbr.rs](../src/bbr.rs)，状态机与参数来自上游 Hysteria v2.14.2 的 `core/internal/congestion/bbr`（`configForProfile`/`applyProfile`、`onlyAcking`），并适配 Quinn 的 `Controller` 回调。
 
 | 参数 | `standard`（默认） | `conservative` | `aggressive` |
 | --- | ---: | ---: | ---: |
@@ -48,12 +48,14 @@ bandwidth:
 
 实现说明与已知差异（详见 `src/bbr.rs` 模块文档）：
 
+- **ACK-only STARTUP 修复（v0.4.2，上游 #1764）**：`vendor/quinn-proto` 的 `Controller::on_sent` 增加 `ack_eliciting` 参数；BBR 记录最近两轮 ACK-only 与 ACK-eliciting 发送次数/字节数，在 `maybe_app_limited` 中当 `!is_at_full_bandwidth && in_flight < cwnd && only_acking()` 时也标记 app-limited，避免“以接收为主、只发 ACK”时在 ACK 速率处提前结束 STARTUP，从而修复下载后紧接着上传起步慢的问题。ACK-only 报文不再计入 BBR 的 `bytes_in_flight`。
 - 状态机与参数按上游移植；Quinn 0.11 的 `Controller` 接口不提供逐包丢失列表与 pacing 控制，因此：
   - `on_acked`/`on_loss` 的丢失信息是批次总量 + 最大丢失包发送时间，带宽采样按发送时间匹配记录；上游的包号索引 map 未逐包复现；
   - `highGain` 会反映在控制器报告的 `pacing_rate` 与 startup/drain 增益状态中，但实际线速 pacing 仍由 Quinn 基于 cwnd 的 pacer 决定（无独立 pacing 钩子）；
   - 丢失在 ACK 检测到时立即按 loss-only 事件处理（不与该 ACK 合并），恢复进入更即时；
   - 初始窗口 `32 * MTU`，最小 `4 * MTU`，最大 `20000 * MTU`（上游 quic-go 常量，使用 Quinn 当前 MTU）；MTU 降低（黑洞检测）时按比例缩放而非报错；
-  - `overestimateAvoid` 的 `a0` 候选队列上限 256（上游无界）。
+  - `overestimateAvoid` 的 `a0` 候选队列上限 256（上游无界）；
+  - Quinn 以数据报（可能 GSO 合并）为单位调用 `on_sent`，`onlyAcking` 的 ACK-only/ACK-eliciting 计数按数据报而非逐 QUIC 包统计；ACK-only 报文仍会进入带宽采样（上游 sampler 会跳过非重传报文，这是既有差异）。
 - 设置 `HYSTERIA_BBR_DEBUG=1` 可输出 profile、阶段、MTU 与带宽状态变化（对应上游 `HYSTERIA_BBR_DEBUG`）。
 - qlog 指标包含 cwnd/pacing_rate 等；`tests/network.rs::bbr_profiles_select_distinct_controllers` 验证三档在相同初始条件下给出不同 pacing rate（`conservative < standard < aggressive`），并验证未知 profile 报错。
 
@@ -132,7 +134,7 @@ python3 scripts/bench_weak_network.py --congestion bbr --bbr-profile aggressive 
 ## 测试
 
 - `tests/network.rs` 共 5 个用例：3 个常规（`bbr_profiles_select_distinct_controllers`、`congestion_config_accepts_bbr_profile`、`bbr_profiles_validate_and_transfer_adaptively`）+ 2 个 ignored（固定速率弱网矩阵、自适应 BBR profile 实验）。
-- 库单元测试覆盖 BBR profile 解析/增益、窗口/补偿、ACK rate 采样、pacer 调度、高码率窗口无上限等（见 `src/bbr.rs`、`src/bandwidth.rs` 内 `#[cfg(test)]`）。
+- 库单元测试覆盖 BBR profile 解析/增益、窗口/补偿、ACK rate 采样、pacer 调度、高码率窗口无上限等（见 `src/bbr.rs`、`src/bandwidth.rs` 内 `#[cfg(test)]`）；v0.4.2 新增 3 个移植自上游 `bbr_startup_test.go` 的用例：`startup_survives_ack_only_stream`（0.5/5 Mbps ACK 流 × 三档 profile 保持 STARTUP）、`startup_ends_when_path_is_full`、`startup_ends_when_path_drops_packets`。
 - 本机实测：`cargo test --release --locked --test network` 常规 **3 passed**；`--ignored` **2 passed**（约 28s 并发或约 42s 串行）。
 
 ## 限制

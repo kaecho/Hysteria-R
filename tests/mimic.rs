@@ -7,9 +7,14 @@
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
 use hysteria_r::{
-    config::Mimic,
+    Client,
+    config::{ClientConfig, Mimic},
     mimic::{self, Role},
 };
+
+/// Tests in this file share the process-wide `HYSTERIA_MIMIC_RUNTIME_DIR`
+/// environment variable, so serialize them.
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fake_mimic(dir: &Path, runtime: &Path) -> std::path::PathBuf {
     let bin = dir.join("mimic");
@@ -38,13 +43,41 @@ while :; do sleep 0.2; done
     bin
 }
 
+/// Fake mimic that also records its command-line arguments for assertions.
+fn fake_mimic_recording(dir: &Path, runtime: &Path, args_file: &Path) -> std::path::PathBuf {
+    let bin = dir.join("mimic");
+    let script = format!(
+        r#"#!/bin/sh
+set -e
+if [ "$1" = "show" ]; then
+  exit 0
+fi
+printf '%s\n' "$@" > "{args}"
+IFACE="$2"
+IDX=$(cat "/sys/class/net/$IFACE/ifindex")
+mkdir -p "{runtime}"
+printf 'pid=%s\n' "$$" > "{runtime}/fake_${{IDX}}.lock"
+trap 'rm -f "{runtime}/fake_${{IDX}}.lock"; exit 0' INT TERM
+while :; do sleep 0.2; done
+"#,
+        runtime = runtime.display(),
+        args = args_file.display()
+    );
+    fs::write(&bin, script).unwrap();
+    let mut perms = fs::metadata(&bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&bin, perms).unwrap();
+    bin
+}
+
 #[tokio::test]
 async fn starts_waits_for_lock_and_stops() {
+    let _guard = ENV_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("run");
     let bin = fake_mimic(dir.path(), &runtime);
-    // SAFETY: only this test touches the variable, and it runs in its own
-    // process; no other test in this file reads it.
+    // SAFETY: serialized by ENV_LOCK; no other test in this process reads or
+    // writes the variable concurrently.
     unsafe {
         std::env::set_var("HYSTERIA_MIMIC_RUNTIME_DIR", &runtime);
     }
@@ -78,6 +111,45 @@ async fn starts_waits_for_lock_and_stops() {
         fs::read_dir(&runtime).unwrap().next().is_none(),
         "fake mimic lock file was not cleaned up"
     );
+}
+
+#[tokio::test]
+async fn client_starts_mimic_with_share_uri_server() {
+    let _guard = ENV_LOCK.lock().await;
+    for scheme in ["hysteria2", "hy2"] {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("run");
+        let args_file = dir.path().join("args");
+        let bin = fake_mimic_recording(dir.path(), &runtime, &args_file);
+        // SAFETY: serialized by ENV_LOCK.
+        unsafe {
+            std::env::set_var("HYSTERIA_MIMIC_RUNTIME_DIR", &runtime);
+        }
+        let cfg = ClientConfig {
+            server: format!("{scheme}://pw@127.0.0.1:58000/?sni=localhost&insecure=1"),
+            mimic: Mimic {
+                enabled: true,
+                interface: "lo".into(),
+                xdp_mode: "skb".into(),
+                path: bin.to_string_lossy().into_owned(),
+                extra_args: Vec::new(),
+            },
+            lazy: true,
+            ..Default::default()
+        };
+        // Upstream #1768: a share URI must be expanded before Mimic derives
+        // its filter, otherwise the client fails to start.
+        let client = Client::new(cfg)
+            .await
+            .unwrap_or_else(|error| panic!("{scheme}: client failed to start: {error:#}"));
+        let recorded = fs::read_to_string(&args_file)
+            .unwrap_or_else(|error| panic!("{scheme}: mimic args not recorded: {error}"));
+        assert!(
+            recorded.contains("remote=127.0.0.1:58000"),
+            "{scheme}: unexpected mimic args:\n{recorded}"
+        );
+        drop(client);
+    }
 }
 
 #[tokio::test]

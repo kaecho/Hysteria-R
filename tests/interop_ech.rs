@@ -1,6 +1,6 @@
-//! Cross-implementation ECH tests: Rust client -> official Hysteria v2.14.1 server.
+//! Cross-implementation ECH tests: Rust client -> official Hysteria v2.14.2 server.
 //!
-//! Skipped unless `HYSTERIA_OFFICIAL` points at an official v2.14.1 binary:
+//! Skipped unless `HYSTERIA_OFFICIAL` points at an official v2.14.2 binary:
 //!
 //! ```text
 //! HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --test interop_ech -- --nocapture

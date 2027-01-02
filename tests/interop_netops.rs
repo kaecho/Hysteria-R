@@ -5,7 +5,7 @@
 //! (`unshare -Urn`) so nothing on the host is touched. When unprivileged user
 //! namespaces or the required netfilter tools are unavailable the tests skip
 //! themselves. The `#[ignore]`d cases additionally need
-//! `HYSTERIA_OFFICIAL=/path/to/hysteria` (v2.14.1); without it they print a
+//! `HYSTERIA_OFFICIAL=/path/to/hysteria` (v2.14.2); without it they print a
 //! `SKIP` line and pass.
 //!
 //! Matrix:
@@ -1285,13 +1285,13 @@ async fn server_port_range_rust_hop_iptables() -> Result<()> {
 fn official_bin(test: &str) -> Result<Option<PathBuf>> {
     let Some(raw) = std::env::var_os("HYSTERIA_OFFICIAL") else {
         eprintln!(
-            "SKIP {test}: HYSTERIA_OFFICIAL is not set; point it at a local official Hysteria v2.14.1 binary to run interop tests"
+            "SKIP {test}: HYSTERIA_OFFICIAL is not set; point it at a local official Hysteria v2.14.2 binary to run interop tests"
         );
         return Ok(None);
     };
     if raw.is_empty() {
         eprintln!(
-            "SKIP {test}: HYSTERIA_OFFICIAL is empty; point it at a local official Hysteria v2.14.1 binary to run interop tests"
+            "SKIP {test}: HYSTERIA_OFFICIAL is empty; point it at a local official Hysteria v2.14.2 binary to run interop tests"
         );
         return Ok(None);
     }

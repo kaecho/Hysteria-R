@@ -1367,6 +1367,26 @@ fn data_blocked_retransmit() {
 }
 
 #[test]
+fn chrome_parrot_client_disables_ecn() {
+    let _guard = subscribe();
+    for (chrome_parrot, expect_ecn) in [(true, false), (false, true)] {
+        let mut transport = TransportConfig::default();
+        if chrome_parrot {
+            transport.chrome_parrot();
+        }
+        let mut client = client_config();
+        client.transport_config(Arc::new(transport));
+        let mut pair = Pair::new(Default::default(), server_config());
+        let (client_ch, _server_ch) = pair.connect_with(client);
+        assert_eq!(
+            pair.client_conn_mut(client_ch).using_ecn(),
+            expect_ecn,
+            "chrome_parrot={chrome_parrot}"
+        );
+    }
+}
+
+#[test]
 fn chrome_parrot_keeps_initial_tp_but_configured_effective_windows() {
     let _guard = subscribe();
     let mut transport = TransportConfig::default();

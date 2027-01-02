@@ -1,6 +1,6 @@
 # ChromeParrot（QUIC 指纹模仿）
 
-ChromeParrot 让客户端的 QUIC/TLS 握手在结构上看起来像 Google Chrome 的 QUIC 连接。上游 Hysteria v2.14.1 默认启用该行为；Hysteria-R 的客户端同样**默认启用**，并把 QUIC 传输参数、Initial 包布局与 TLS ClientHello 调整到与官方 ChromeParrot 一致的结构。服务端不需要（也不）模仿 Chrome，可同时接受 Chrome 指纹与普通 Quinn/rustls 客户端。
+ChromeParrot 让客户端的 QUIC/TLS 握手在结构上看起来像 Google Chrome 的 QUIC 连接。上游 Hysteria v2.14.2 默认启用该行为；Hysteria-R 的客户端同样**默认启用**，并把 QUIC 传输参数、Initial 包布局与 TLS ClientHello 调整到与官方 ChromeParrot 一致的结构。服务端不需要（也不）模仿 Chrome，可同时接受 Chrome 指纹与普通 Quinn/rustls 客户端。
 
 若不需要该行为，设置：
 
@@ -26,6 +26,7 @@ quic:
   - 额外带一个 GREASE 传输参数（大保留 ID、随机长度 ≤15、ID 满足 `31*N+27`）；参数顺序随机。
 - 客户端源连接 ID 长度为 0，Initial 的 DCID 为 8 字节；包号从 1 开始（而非 0）；Initial 数据报填充到 1250 字节；CRYPTO 数据做 chaos 保护（PING/PADDING 打乱）；不合并多个 QUIC 包到一个数据报。
 - 不进行 QUIC fixed-bit greasing。
+- **不发送 ECN 标记（v0.4.2，对齐上游 v2.14.2 / quic-go v0.67.0）**：ChromeParrot 客户端出站数据包不设置 ECN（连接建立及路径迁移后 `sending_ecn = false`）；`quic.disableChromeParrot: true` 的普通客户端仍发送 ECT(0)。服务端不受影响，仍按正常 QUIC ECN 处理。
 - **接收窗口**：传输参数始终通告 Chrome 的初始窗口（`initial_max_data = 15728640`、`initial_max_stream_data_* = 6291456`）；本地有效接收窗口取 `max(配置的 maxStreamReceiveWindow/maxConnReceiveWindow, Chrome 初始值)`，应用读取后通过 `MAX_DATA`/`MAX_STREAM_DATA` 放大到配置上限（对齐 quic-go 的 `max(config, initial)` 自动调优上限）。流控更新阈值同时参考已通告的初始信用（`min(有效窗口/8, 初始信用/2)`），因此把 max 窗口配到 80/160 MB 这类远大于初始信用的值时也不会在对端耗尽初始额度前卡住。
 - **流重组 gap 上限**：quinn-proto 的流重组上限为 20,000 个不连续片段（对齐 quic-go `MaxStreamFrameSorterGaps`）；对平均分片过小的异常流量仍保留 1,024 的防 DoS 上限。高丢包/高 BDP 路径上不再因为 1,024 的旧上限误触发 `too many gaps in stream buffer` 断连。
 
@@ -38,7 +39,7 @@ quic:
 - 禁用会话恢复与 0-RTT early data（与上游 ChromeParrot 一致）；`legacy_version = 0x0303`、空 session_id。
 - 配置了 `tls.ech` 时发送真实 ECH；未配置时发送 Chrome 形状的 GREASE ECH。
 
-## 与官方 v2.14.1 的对照
+## 与官方 v2.14.2 的对照
 
 Hysteria-R 的结构检查与官方捕获结果逐项对齐（见 [tools/compare_fingerprint.py](../tools/compare_fingerprint.py) 与 [tests/chrome_parrot.rs](../tests/chrome_parrot.rs)）：
 
@@ -53,7 +54,7 @@ Hysteria-R 的结构检查与官方捕获结果逐项对齐（见 [tools/compare
 - 只模仿**客户端握手**；服务端不模仿 Chrome 的 ServerHello/传输参数，服务端仍可接受普通客户端。
 - 只覆盖 QUIC 上的 Hysteria 握手；Hysteria 没有 TLS/TCP 客户端入口，因此不涉及 TCP ClientHello 指纹。
 - 会话恢复与 early data 被禁用（上游 ChromeParrot 同样如此），重连时不会复用 TLS session。
-- 指纹结构对齐的是上游 v2.14.1 / 其 quic-go fork 所模仿的 Chrome 版本；Chrome 未来改变握手结构时不会自动跟随。
+- 指纹结构对齐的是上游 v2.14.2 / 其 quic-go fork 所模仿的 Chrome 版本；v2.14.2 的指纹改进（客户端不发送 ECN 标记）不影响 QUIC 载荷与 ClientHello 结构；Chrome 未来改变握手结构时不会自动跟随。
 - 随机值、扩展顺序、GREASE 值与官方不会逐字节相同；`ECH` 的真实密钥内容与 ECHConfig 由配置决定。
 
 ## 与其它功能的关系
@@ -70,8 +71,8 @@ Hysteria-R 的结构检查与官方捕获结果逐项对齐（见 [tools/compare
 # 结构检查：运行 Rust 侧指纹测试（含官方 fixtures 比对，不需要官方二进制）
 cargo test --release --locked --test chrome_parrot -- --nocapture
 
-# 官方 v2.14.1 互通（4 个 ignored；需要 HYSTERIA_OFFICIAL）
-HYSTERIA_OFFICIAL=/tmp/hysteria-official \
+# 官方 v2.14.2 互通（4 个 ignored；需要 HYSTERIA_OFFICIAL）
+HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2 \
   cargo test --release --locked --test chrome_parrot -- --ignored --nocapture
 
 # 重新捕获并对比（示例；{port} 由工具替换）
@@ -96,9 +97,10 @@ python3 tools/compare_fingerprint.py \
   --candidate tools/fixtures/rust_chrome_parrot.json
 ```
 
-本机实测：
+本机实测（v0.4.2，官方二进制为从 `app/v2.14.2` 构建的 `/tmp/hysteria-official-v2.14.2`）：
 
 - `tests/chrome_parrot.rs` 常规 **5 passed**（Initial 线形、Rust 服务端往返、ECH+Chrome 往返、fixtures 结构比对、关闭 ChromeParrot 回退）；官方互通 **4 passed**（官方 Chrome 客户端 → Rust 服务端（默认/关闭 ChromeParrot）、Rust Chrome 客户端 → 官方服务端（默认/关闭）、ECH+ChromeParrot 双向）。
+- 库单元测试 `chrome::tests::chrome_parrot_client_sends_no_ecn_marks` 记录实际出站 `Transmit.ecn`：ChromeParrot 客户端全为 `None`，`disableChromeParrot: true` 有 ECT(0)；vendored `quinn-proto` 测试 `chrome_parrot_client_disables_ecn` 同时验证 `using_ecn()`。
 - `tests/interop_v04.rs::chrome_parrot_modes_tcp_udp_forwarding` 进一步验证双向 TCP 64 KiB 与 UDP（32 B / 3000 B 分片）在默认与 `disableChromeParrot: true` 两种模式下均通过（`interop_v04` 为 ignored，需要官方二进制）。
 - `tools/compare_fingerprint.py` 对官方/候选 fixtures 的结构检查全部通过（`PASS: all ... structural checks passed`）。
 

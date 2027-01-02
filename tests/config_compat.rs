@@ -1,4 +1,4 @@
-//! Config compatibility with official Hysteria v2.14.1.
+//! Config compatibility with official Hysteria v2.14.2.
 //!
 //! The fixtures under `tests/fixtures/config_compat/` are the official
 //! `app/cmd/server_test.yaml` / `client_test.yaml` field-coverage fixtures and

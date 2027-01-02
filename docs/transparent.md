@@ -1,6 +1,6 @@
 # Linux 透明代理（TPROXY / Redirect）
 
-Hysteria-R 在 Linux 上提供三个透明代理入口，配置名与上游 Hysteria v2.14.1 一致：
+Hysteria-R 在 Linux 上提供三个透明代理入口，配置名与上游 Hysteria v2.14.2 一致：
 
 | 入口 | 配置字段 | 协议 | 机制 | 需要 |
 | --- | --- | --- | --- | --- |

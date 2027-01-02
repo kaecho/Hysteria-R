@@ -273,6 +273,7 @@ impl Connection {
         let path_validated = side_args.path_validated();
         let connection_side = ConnectionSide::from(side_args);
         let side = connection_side.side();
+        let chrome_client = config.chrome_parrot && side.is_client();
         let mut initial_space = PacketSpace {
             crypto: Some(crypto.initial_keys(&init_cid, side)),
             ..PacketSpace::new(now)
@@ -386,6 +387,12 @@ impl Connection {
             stats: ConnectionStats::default(),
             version,
         };
+        if chrome_client {
+            // Chrome does not mark its outgoing packets with ECN. Upstream
+            // Hysteria v2.14.2 disables ECN for Chrome-parroting clients
+            // (quic-go: `s.conn.capabilities().ECN && !s.config.ChromeParrot`).
+            this.path.sending_ecn = false;
+        }
         if path_validated {
             this.on_path_validated();
         }
@@ -548,6 +555,11 @@ impl Connection {
         let mut pad_datagram = false;
         let mut pad_datagram_to_mtu = false;
         let mut congestion_blocked = false;
+        // Whether any packet finished in this transmit was ACK-eliciting. Passed
+        // to the congestion controller along with the batched datagram size so
+        // it can tell ACK-only traffic from data sends (Hysteria v2.14.2 BBR
+        // `onlyAcking`).
+        let mut any_ack_eliciting = false;
 
         // Iterate over all spaces and find data to send
         let mut space_idx = 0;
@@ -702,6 +714,7 @@ impl Connection {
                         builder.pad_to(segment_size as u16);
                     }
 
+                    any_ack_eliciting |= builder.ack_eliciting;
                     builder.finish_and_track(now, self, sent_frames.take(), buf);
 
                     if num_datagrams == 1 {
@@ -781,6 +794,7 @@ impl Connection {
                 // datagram.
                 // Finish current packet without adding extra padding
                 if let Some(builder) = builder_storage.take() {
+                    any_ack_eliciting |= builder.ack_eliciting;
                     builder.finish_and_track(now, self, sent_frames.take(), buf);
                 }
             }
@@ -976,10 +990,14 @@ impl Connection {
             }
 
             let last_packet_number = builder.exact_number;
+            any_ack_eliciting |= builder.ack_eliciting;
             builder.finish_and_track(now, self, sent_frames, buf);
-            self.path
-                .congestion
-                .on_sent(now, buf.len() as u64, last_packet_number);
+            self.path.congestion.on_sent(
+                now,
+                buf.len() as u64,
+                last_packet_number,
+                any_ack_eliciting,
+            );
 
             self.config.qlog_sink.emit_recovery_metrics(
                 self.pto_count,
@@ -3127,6 +3145,11 @@ impl Connection {
                 &self.config,
             )
         };
+        if self.config.chrome_parrot && self.side.is_client() {
+            // A Chrome-parroting client never sends ECN marks, even after a
+            // path migration; `PathData::new`/`from_previous` default to true.
+            new_path.sending_ecn = false;
+        }
         new_path.challenge = Some(self.rng.random());
         new_path.challenge_pending = true;
         let prev_pto = self.pto(SpaceId::Data);

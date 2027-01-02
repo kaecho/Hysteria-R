@@ -1,26 +1,26 @@
-# Hysteria-R 0.4.1 兼容性与测试记录
+# Hysteria-R 0.4.2 兼容性与测试记录
 
-验证日期为 2027-01-01，环境为 Linux x86_64（7.3.11）、Rust 1.101.0。对照版本固定为 [Hysteria app/v2.14.1](https://github.com/HyNetworks/hysteria/tree/9e099131c474a699d2c310bab676d0d717c497f0)。本文记录 v0.4.1 实际交付范围、实测结果、与上游的差异和限制（v0.4.1 在 v0.4.0 基础上修复配置兼容、日志、ChromeParrot 接收窗口与流重组）；初版调查与长期预算见[可行性报告](feasibility.md)，各功能用法见 [README](../README.md) 与专题文档。
+验证日期为 2027-01-02，环境为 Linux x86_64（7.3.11）、Rust 1.101.0。对照版本固定为 [Hysteria app/v2.14.2](https://github.com/HyNetworks/hysteria/tree/a9dfca791f2eaa5ea8e7e15b16ceb84d24769241)。本文记录 v0.4.2 实际交付范围、实测结果、与上游的差异和限制（v0.4.2 在 v0.4.1 基础上对齐上游 v2.14.2：服务端关闭通知客户端、BBR ACK-only STARTUP 修复、ChromeParrot 客户端不再发送 ECN 标记、Mimic + 分享链接回归与测试解析修复）；初版调查与长期预算见[可行性报告](feasibility.md)，各功能用法见 [README](../README.md) 与专题文档。
 
 ## 支持范围
 
 | 模块 | 已实现 | 限制/差异 |
 | --- | --- | --- |
-| [客户端库](../src/client.rs) | 单连接复用、延迟连接、Fast Open、按需重连、TCP 半关闭、Realm 会话、Mimic 启动、ECH retry configs | 断线不重放已发请求，原有流需应用重建 |
-| [服务端](../src/server.rs) | TLS 1.3、HTTP/3 认证、密码/多用户/HTTP/回调/命令认证、端口范围与自动防火墙、Realms、Mimic、masquerade HTTP/HTTPS 监听、管理 API、测速 | 认证前 10s 期限；管理 API 明文；无每用户带宽配额 |
+| [客户端库](../src/client.rs) | 单连接复用、延迟连接、Fast Open、按需重连、TCP 半关闭、Realm 会话、Mimic 启动（分享 URI 先展开）、ECH retry configs | 断线不重放已发请求，原有流需应用重建 |
+| [服务端](../src/server.rs) | TLS 1.3、HTTP/3 认证、密码/多用户/HTTP/回调/命令认证、端口范围与自动防火墙、Realms、Mimic、masquerade HTTP/HTTPS 监听、管理 API、测速、关闭时向客户端发 CONNECTION_CLOSE（`run_with_shutdown`） | 认证前 10s 期限；管理 API 明文；无每用户带宽配额；关闭排空等待上限 2s |
 | [TLS/证书](../src/transport.rs) / [certloader](../src/certloader.rs) | 静态证书热更新、mTLS、SNI Guard（`dns-san` 默认/`strict`/`disable`）、服务端 ECH、ACME 动态证书 | 无 SNI 连接在 dns-san/strict 下被拒绝（上游回退本机 IP）；ECH 仅 QUIC 端点；`masquerade.listenHTTPS` 不启用 ECH |
 | [ECH](../src/ech.rs) | 客户端与服务端 ECH、`ech` 生成命令、retry configs 自动重试一次、多密钥/轮换、官方密钥兼容、ACME+ECH、ChromeParrot+ECH | 密钥不热重载（轮换需合并并重启）；HRR 未自动化覆盖；ECH+Gecko 未验证 |
 | [TUN](../src/tun.rs) | Linux 完整（虚拟网卡、用户态 TCP/UDP、ICMP echo、策略路由表 2022、冲突/清理、端到端测试）；macOS 实验性；Windows 仅 IPv4/手动路由 | 不重组 IP 分片；UDP >4096 丢弃；最多 256 TCP 流/128 UDP 会话；仅客户端；macOS/Windows 未在 CI 验证 |
 | [Realms](../src/realm.rs) | `realm://`/`realm+http://`、rendezvous 注册/心跳/SSE/connect、STUN、`HYRLMv1` 打洞、`lport`、`ipMode`、NAT-PMP/PCP/UPnP 端口映射、重注册 | 仅 UDP 打洞、单对端、无中继回退；依赖外部 rendezvous/STUN；不支持端口跳跃/Mimic；NAT 不兼容时失败 |
-| [Mimic](../src/mimic.rs) | 外部 `mimic` 子进程启动/就绪/复用/停止、过滤器推导、stderr 转发、失败回滚 | 仅 Linux；依赖外部二进制与 eBPF/权限；未做真实 Mimic 端到端验证；与端口跳跃/Realms/服务端端口范围互斥 |
-| [ChromeParrot](../src/chrome.rs) | 客户端默认启用 Chrome QUIC 传输参数/Initial 包/ClientHello 指纹；`disableChromeParrot` 回退；fixtures 与结构对比工具；官方双向互通 | 仅客户端握手；会话恢复/early data 禁用；随机值不逐字节一致；不跟随未来 Chrome 变化 |
+| [Mimic](../src/mimic.rs) | 外部 `mimic` 子进程启动/就绪/复用/停止、过滤器推导、stderr 转发、失败回滚；`hysteria2://`/`hy2://` 分享链接先展开再推导过滤器（v0.4.2） | 仅 Linux；依赖外部二进制与 eBPF/权限；未做真实 Mimic 端到端验证；与端口跳跃/Realms/服务端端口范围互斥 |
+| [ChromeParrot](../src/chrome.rs) | 客户端默认启用 Chrome QUIC 传输参数/Initial 包/ClientHello 指纹；`disableChromeParrot` 回退；客户端不发送 ECN 标记（v0.4.2）；fixtures 与结构对比工具；官方双向互通 | 仅客户端握手；会话恢复/early data 禁用；随机值不逐字节一致；不跟随未来 Chrome 变化 |
 | [本地代理](../src/proxy.rs) | SOCKS5 CONNECT/UDP ASSOCIATE、HTTP/1.1 转发/CONNECT/Upgrade、HTTP/2 h2c prior knowledge、h2 extended CONNECT（websocket）、逐请求 Basic 认证、共端口 | 非 CONNECT `https://` 绝对 URI 不支持（需 CONNECT）；CONNECT 必须显式端口；HTTP/2/Upgrade 为超出上游的增强；SOCKS5 BIND/UDP 分片与上游一致地不支持/忽略；本地代理无 TLS/ALPN h2/HTTP/3 |
 | [透明代理](../src/transparent.rs) / [firewall](../src/firewall.rs) | `tcpTProxy`/`udpTProxy`/`tcpRedirect`、`autoFirewall`、UDP TProxy `[::]` 双栈、策略路由/规则清理、netns 端到端与组合测试 | 仅 Linux；`autoFirewall` 要求通配监听与 root/CAP_NET_ADMIN；与 Realms 互斥；UDP 单包 4096 字节；不代理 ICMP |
 | [端口跳跃/服务端端口段](../src/hop.rs) | 客户端范围/并集/固定或随机间隔；服务端 `listen` 端口范围/并集 + nftables/iptables 自动重定向与清理 | 客户端初始端口固定为首个；服务端自动防火墙仅 Linux；云安全组需另行放行 |
 | [ACL/出站/DNS/嗅探](../src/policy.rs) / [outbound](../src/outbound.rs) / [resolver](../src/resolver.rs) / [sniff](../src/sniff.rs) | 表达式与 legacy ACL、`hijack`、`direct`/`socks5`/`http` outbounds、system/udp/tcp/tls/https resolver（DoH 协商 h2）、HTTP/TLS/QUIC 嗅探、Geo 自动下载/刷新 | 表达式为 expr-lang 子集（无闭包/`if`/时间函数）；GeoSite 仅匹配域名；Geo 自动下载依赖 jsdelivr；显式路径不更新；`acl test` 不模拟嗅探 |
 | [Masquerade](../src/masq.rs) | `404`/`string`/`file`/`proxy` 反向代理（HTTP/HTTPS/Unix socket、`rewriteHost`/`xForwarded`/`insecure`）、`listenHTTP`/`listenHTTPS`/`forceHTTPS`、`Alt-Svc` | 普通监听仅 HTTP/1.1；请求体/文件上限 8 MiB；不跟随重定向；HTTPS 监听不启用 ECH；与 ACME TLS-ALPN 可能争用 443 |
 | [ACME](../src/acme.rs) / [dns_provider](../src/dns_provider.rs) | HTTP-01/TLS-ALPN-01/DNS-01、通配符、LE/staging/ZeroSSL/自定义 directory、EAB、8 个 DNS 提供商 + webhook/exec、传播检查、缓存锁/多进程共享、同步首签、legacy 字段、`HYSTERIA_ACME_DIR` | 单证书；通配符仅 DNS-01；无静态兜底；namedotcom 移除；首次签发启动时等待（默认≤120s）；ACME+ECH 端到端见下 |
-| [带宽/拥塞](../src/bbr.rs) / [bandwidth](../src/bandwidth.rs) | BBR 三档（standard/conservative/aggressive）、固定速率 Brutal 兼容（按包 ACK 采样、无上限 cwnd、令牌桶 pacer、8192 分块）、`disableLossCompensation`、`ignoreClientBandwidth` | 非逐包/逐字节复现 Go BBR/Brutal；短传输 250ms/5% 方差大；未重跑完整官方弱网矩阵与 10 Gbps 级 |
+| [带宽/拥塞](../src/bbr.rs) / [bandwidth](../src/bandwidth.rs) | BBR 三档（standard/conservative/aggressive，v0.4.2 起 ACK-only 时保持 STARTUP）、固定速率 Brutal 兼容（按包 ACK 采样、无上限 cwnd、令牌桶 pacer、8192 分块）、`disableLossCompensation`、`ignoreClientBandwidth` | 非逐包/逐字节复现 Go BBR/Brutal；短传输 250ms/5% 方差大；未重跑完整官方弱网矩阵与 10 Gbps 级 |
 | [管理 API](../src/stats.rs) | 在线数、累计流量、读后清零、断开用户连接、`GET /` | 强制独立密钥；明文 HTTP；缺少 `/dump/streams` |
 | [CLI](../src/main.rs) | `client/server/check/share/ping/speedtest/cert/ech/acl/check-update/version`；QR、`--log-level/--log-format`（env 默认）、配置搜索路径、`ping [ADDRESS]`、`speedtest --duration`、`cert --valid-for/--overwrite`、`ech --aead` 可重复 | 与上游细微差异见[已知差异](#已知差异与限制)（`acl test` 拒绝 port 0/空 host、`check-update` 用 GitHub API、`cert` 默认 host/humantime、`speedtest` 默认按时间、日志已对齐官方 zap 格式等） |
 | 系统与发布 | CI：Linux/macOS/Windows 运行时测试+冒烟、musl 静态构建、发布工具自测、Docker；Release：7 归档 + `SHA256SUMS` + GHCR 多架构；`Dockerfile`/`Dockerfile.release`/Makefile/scripts | GitHub 上的 macOS/Windows/musl CI、Release 7 资产与 GHCR 多架构镜像已在 v0.4.0 实际通过；glibc 产物要求 2.39+ |
@@ -46,11 +46,11 @@
 - 连接/会话上限：服务端 64 QUIC 连接、每连接 128 代理流/128 UDP 会话、每本地代理监听器 256 TCP 连接；UDP 数据报 ≤4096 字节；UDP 会话默认 60s；认证前 10s；详见 [network-options.md](network-options.md#连接与会话上限)。
 - 相对路径按进程工作目录解析；`check --server` 不绑定端口、不联网、不安装防火墙；`server` 启动时会 `warm_geo`（可能自动下载 Geo 数据）、同步完成 ACME 首签（若启用）、安装端口段/autoFirewall 规则（若启用）。
 
-### 官方 v2.14.1 配置字段兼容矩阵
+### 官方 v2.14.2 配置字段兼容矩阵
 
-字段集合以官方 `app/v2.14.1`（`app/cmd/server.go`、`app/cmd/client.go`、`core/*/config.go`、`extras/*`）为准；全部官方字段名、嵌套结构与类型选择器均已实现。回归测试见 [tests/config_compat.rs](../tests/config_compat.rs)：使用官方 `app/cmd/server_test.yaml` 与 `client_test.yaml` 全字段夹具，以及线上 134/107 服务端和路由器客户端配置的脱敏副本。
+官方 v2.14.1→v2.14.2 未修改配置字段；字段集合以官方 `app/v2.14.2`（`app/cmd/server.go`、`app/cmd/client.go`、`core/*/config.go`、`extras/*`）为准；全部官方字段名、嵌套结构与类型选择器均已实现。回归测试见 [tests/config_compat.rs](../tests/config_compat.rs)：使用官方 `app/cmd/server_test.yaml` 与 `client_test.yaml` 全字段夹具，以及线上 134/107 服务端和路由器客户端配置的脱敏副本。
 
-| 配置段 | 官方 v2.14.1 字段 | Hysteria-R | 动作/说明 |
+| 配置段 | 官方 v2.14.2 字段 | Hysteria-R | 动作/说明 |
 | --- | --- | --- | --- |
 | `sniff` | `enable`、`timeout`、`rewriteDomain`、`tcpPorts`、`udpPorts` | 同名；`enable` 为开关 | **关键差异**：官方用 `enable`；`enabled` 被官方静默忽略。线上 134/107 配置改为 `sniff.enable`；Hysteria-R 对 `enabled` 报错并提示 `did you mean sniff.enable?` |
 | `mimic` | `enabled`、`interface`、`xdpMode`、`path`、`extraArgs` | 同名 | 官方即 `enabled`，保持不变 |
@@ -75,15 +75,15 @@
 
 ## 验证记录
 
-依赖缓存后，使用 Rust 1.101.0 构建并运行测试。`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --release --locked` 通过（最终全量数字见下）。实测环境：Linux 7.3.11 x86_64（非 root）、iptables v1.8.13（nf_tables 后端）、`nft`、`unshare -Urn` 可用、`/dev/net/tun` 与 veth 可用、Pebble 位于 `/tmp/gobin/pebble`、官方二进制位于 `/tmp/hysteria-official`（`version` 显示 `Unknown`，按来源视为 v2.14.1）。
+依赖缓存后，使用 Rust 1.101.0 构建并运行测试。`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --release --locked` 通过（最终全量数字见下）。实测环境：Linux 7.3.11 x86_64（非 root）、iptables v1.8.13（nf_tables 后端）、`nft`、`unshare -Urn` 可用、`/dev/net/tun` 与 veth 可用、Pebble 位于 `/tmp/gobin/pebble`、官方二进制位于 `/tmp/hysteria-official-v2.14.2`（由 `app/v2.14.2` 源码按官方 release 参数构建，`version` 显示 `v2.14.2`，quic-go `v0.67.1-0.20261229013026-da3c4c8ccae4`）。
 
 ### 测试分类与数量
 
-> 说明：以下为 v0.4.1 冻结后的最终全量运行分项统计（`cargo test --release --locked`；本机未设置 `HYSTERIA_OFFICIAL`/`PEBBLE_BIN`，官方互通与 Pebble 用例按预期跳过，忽略数见各行）。
+> 说明：以下为 v0.4.2 冻结后的最终全量运行分项统计（`cargo test --release --locked`；本机未设置 `HYSTERIA_OFFICIAL`/`PEBBLE_BIN`，官方互通与 Pebble 用例按预期跳过，忽略数见各行）。
 
 | 测试集 | 数量 | 覆盖内容 |
 | --- | ---: | --- |
-| 库单元测试（[src/](../src/)） | 329 + 1 ignored | 帧/地址/认证/路径限制、ACL/表达式/Geo、UDP 分片、聚合接收、速率与 pacer、BBR、端口跳跃、Gecko、代理（含 HTTP/2/Upgrade）、透明代理 sockaddr/cmsg、防火墙规则生成、ACME 配置/缓存锁/续期、TLS certloader/SNI Guard、ECH 密钥、Realms、TUN 配置/ICMP/路由、出站/解析器/嗅探、日志、sockopts、masquerade、Mimic 等；1 个真实 v2fly 数据测试（`#[ignore]`，需 `/tmp/hysteria-upstream`） |
+| 库单元测试（[src/](../src/)） | 334 + 1 ignored | 帧/地址/认证/路径限制、ACL/表达式/Geo、UDP 分片、聚合接收、速率与 pacer、BBR（含 v2.14.2 ACK-only STARTUP 3 项）、端口跳跃、Gecko、代理（含 HTTP/2/Upgrade）、透明代理 sockaddr/cmsg、防火墙规则生成、ACME 配置/缓存锁/续期、TLS certloader/SNI Guard、ECH 密钥、Realms、TUN 配置/ICMP/路由、出站/解析器/嗅探、日志、sockopts、masquerade、Mimic、ChromeParrot ECN 出站标记、分享 URI/主机名区分等；1 个真实 v2fly 数据测试（`#[ignore]`，需 `/tmp/hysteria-upstream`） |
 | [acl_cli.rs](../tests/acl_cli.rs) | 6 | `acl translate` 文件/stdin/`-`/边界/错误、`acl test` 输出/rulesFile/legacyFile/解析失败/错误 |
 | [acl_expr.rs](../tests/acl_expr.rs) | 19 | 表达式语义/编译错误、matcher 形式、legacy 与表达式一致、`acl translate`/`acl test` 与官方一致、`rules`/`rulesFile`/`legacy`/`legacyFile`、Geo 属性/自动下载/离线校验、配置校验 |
 | [acl_geo.rs](../tests/acl_geo.rs) | 10 | GeoIP/GeoSite 解析与匹配、IPv4-mapped、协议/端口、`@attr`、`inverse_match`、`geoip:private` 回退、缺失/损坏/空数据、非法规则、rewrite 互斥、`check --server` |
@@ -96,24 +96,25 @@
 | [ech_cli.rs](../tests/ech_cli.rs) | 5 | `ech` 生成/0600/输出格式/config-id/aead/覆盖/错误、`check --server` 加载、重复 `--aead` |
 | [features.rs](../tests/features.rs) | 2 | Gecko 下 TCP/UDP 双向；端口跳跃迁移后同一连接/流继续可用 |
 | [http3.rs](../tests/http3.rs) | 2 | 认证后普通 HTTP/3 与代理流交替、控制流阻塞超时 |
-| [interop.rs](../tests/interop.rs) | 9 ignored | 官方 v2.14.1 互通（全部 `#[ignore]`，需 `HYSTERIA_OFFICIAL`） |
+| [interop.rs](../tests/interop.rs) | 9 ignored | 官方 v2.14.2 互通（全部 `#[ignore]`，需 `HYSTERIA_OFFICIAL`） |
 | [interop_ech.rs](../tests/interop_ech.rs) | 4 | Rust 客户端 → 官方 ECH 服务端：正常、retry、无 ECH 密钥 fail-closed、官方密钥轮换 |
 | [interop_netops.rs](../tests/interop_netops.rs) | 3 + 7 ignored | 3 个 netns 常规（防火墙矩阵、Rust 服务端端口段+Rust 客户端 nftables/iptables）；7 ignored（3 辅助 + 4 官方：端口段双向、透明+官方 ECH、透明+官方 Gecko+端口段） |
 | [interop_v04.rs](../tests/interop_v04.rs) | 8 ignored（7 官方 + 1 辅助） | 7 个官方互通（SNI Guard 双向、证书热更新、masquerade+HTTP/HTTPS、ChromeParrot 模式 TCP+UDP、ACME+ECH、TUN+官方服务端）+ 1 个 netns 辅助 |
 | [loopback.rs](../tests/loopback.rs) | 15 | mTLS、证书指纹、速率协商、重连、多路 UDP、空闲回收、访问限制、取消/半关闭、统计、测速、Salamander |
 | [masq.rs](../tests/masq.rs) | 1 | 反向代理 + HTTP/HTTPS 监听、`Alt-Svc`、`X-Forwarded-Proto`、`forceHTTPS` |
-| [mimic.rs](../tests/mimic.rs) | 2 | 假 mimic：过滤器/锁等待/停止清理；缺失二进制报错 |
+| [mimic.rs](../tests/mimic.rs) | 3 | 假 mimic：过滤器/锁等待/停止清理；缺失二进制报错；`hysteria2://`/`hy2://` 分享链接作为 `server` 时客户端启动并推导过滤器 |
 | [network.rs](../tests/network.rs) | 3 + 2 ignored | 3 个常规（BBR profile 选择/配置/自适应传输）+ 2 个 ignored（固定速率弱网矩阵、自适应 BBR profile 实验） |
 | [outbound.rs](../tests/outbound.rs) | 16 | 直连模式/绑定、SOCKS5/HTTP 代理（认证/HTTPS/insecure）、Engine 路由、UDP、规则文件、resolver+ACL+outbound E2E、嗅探 TCP HTTP 与 UDP QUIC E2E |
 | [proxy.rs](../tests/proxy.rs) | 21 | 共端口、CONNECT 提前数据、逐请求认证、分块上传、SOCKS5 UDP、HTTP/1.1 Upgrade、Upgrade 被拒/带体 400/非预期 101→502、h2c 回退、h2 prior knowledge（普通/上传/CONNECT/多路复用/407/失败后可用）、extended CONNECT websocket、SOCKS BIND=7、UDP FRAG 丢弃 |
 | [realm.rs](../tests/realm.rs) | 10 + 3 ignored | HTTP/HTTPS rendezvous、IPv4/IPv6/dual、Salamander、lport、重注册、超时/错误；3 个官方互通（ignored） |
 | [resolver.rs](../tests/resolver.rs) | 8 + 1 ignored | system/udp/tcp/DoT/DoH、CNAME、超时/重试、配置解析；1 个 ignored（真实/外部解析相关） |
+| [shutdown.rs](../tests/shutdown.rs) | 2 | 库级 `Server::run_with_shutdown` 通知客户端并立即重连；Unix CLI SIGTERM 端到端（客户端快速观察到关闭、日志含 `received signal, shutting down gracefully`/`server stopped`） |
 | [sniff.rs](../tests/sniff.rs) | 8 | 规则/端口并集、TCP HTTP/TLS、QUIC Initial、超时/上限、UDP 仅改写域名 |
 | [transparent.rs](../tests/transparent.rs) | 16 + 1 ignored | IPv4/IPv6 TCP TProxy/UDP TProxy/TCP Redirect、UDP 双栈、autoFirewall（nftables/iptables/双栈）、Gecko/ECH/端口跳跃组合；1 个 netns 辅助 |
 | [tun.rs](../tests/tun.rs) | 6 + 1 ignored | 配置校验、TCP/UDP/ICMP、路由/排除/清理、手动路由、`Client::run`；1 个 netns 辅助 |
 | Doc-tests | 1 | `src/tun.rs` 文档示例编译 |
 
-**汇总（最终实测）**：**528 passed + 37 ignored**（ignored = 库 1、chrome_parrot 4、interop 9、interop_netops 7、interop_v04 8、network 2、realm 3、resolver 1、transparent 1、tun 1）。部分测试按环境自动跳过或需要显式 ignored 运行：
+**汇总（最终实测）**：**557 passed + 37 ignored**（0 failed；ignored = 库 1、chrome_parrot 4、interop 9、interop_netops 7、interop_v04 8、network 2、realm 3、resolver 1、transparent 1、tun 1）。部分测试按环境自动跳过或需要显式 ignored 运行：
 
 - `interop*` / `interop_v04` / `chrome_parrot`（4 个官方）/ `realm`（3 个官方）需要 `HYSTERIA_OFFICIAL`；未设置时 `interop*` 打印 `SKIP` 并通过，`#[ignore]` 用例不会运行。
 - `interop_ech.rs`、`ech.rs` 的官方用例、`chrome_parrot` 官方用例需要官方二进制；`interop_v04::acme_ech_official_client` 还需 Pebble。
@@ -122,24 +123,24 @@
 - `resolver.rs` 的 ignored 用例与库的 `parses_upstream_v2fly_databases` 为可选环境测试。
 - 并行负载下曾观察到 `transparent` 个别用例与 `realm` 竞态偶发失败（高负载编译时）；realm 启动竞态已由 lead 修复，单独与全量重跑均稳定。
 
-### 官方 v2.14.1 互通矩阵
+### 官方 v2.14.2 互通矩阵
 
-官方二进制位于 `/tmp/hysteria-official`（构建未带 ldflags，`version` 显示 `Unknown`，按来源视为 app/v2.14.1）；端口跳跃/透明代理/TUN/端口段用例在独立 `unshare -Urn` netns 中运行，不触碰宿主网络。建议各文件加 `--test-threads=1` 串行执行以避免端口/负载干扰。
+官方二进制位于 `/tmp/hysteria-official-v2.14.2`（从 `app/v2.14.2` 源码构建并写入 release ldflags，`version` 显示 `v2.14.2`、CommitHash `a9dfca7`、quic-go `v0.67.1-0.20261229013026-da3c4c8ccae4`）；端口跳跃/透明代理/TUN/端口段用例在独立 `unshare -Urn` netns 中运行，不触碰宿主网络。建议各文件加 `--test-threads=1` 串行执行以避免端口/负载干扰。
 
 | 测试文件 | 用例数 | 覆盖 | 结果 |
 | --- | ---: | --- | --- |
-| [interop.rs](../tests/interop.rs) | 9 | 默认 QUIC 双向、Salamander 双向、Gecko 双向、Rust 客户端 ECH → 官方 ECH 服务端、端口跳跃双向（netns+iptables） | **9/9**（约 28s） |
+| [interop.rs](../tests/interop.rs) | 9 | 默认 QUIC 双向、Salamander 双向、Gecko 双向、Rust 客户端 ECH → 官方 ECH 服务端、端口跳跃双向（netns+iptables） | **9/9**（约 18s） |
 | [interop_ech.rs](../tests/interop_ech.rs) | 4 | Rust 客户端 → 官方 ECH 服务端：正常/retry/无密钥 fail-closed/官方密钥轮换 | **4/4** |
 | [ech.rs](../tests/ech.rs) 官方用例 | 1 | 官方客户端 ECH → Rust 服务端、官方 `ech` 密钥兼容、ChromeParrot disabled、负向拒绝 | **11/11**（含 10 个 Rust 用例） |
-| [chrome_parrot.rs](../tests/chrome_parrot.rs) ignored | 4 | 官方 Chrome 客户端 → Rust 服务端（默认/关闭）、Rust Chrome 客户端 → 官方服务端（默认/关闭）、ECH+ChromeParrot 双向 | **4/4** |
+| [chrome_parrot.rs](../tests/chrome_parrot.rs) ignored | 4 | 官方 Chrome 客户端 → Rust 服务端（默认/关闭）、Rust Chrome 客户端 → 官方服务端（默认/关闭）、ECH+ChromeParrot 双向 | **4/4**（Rust 客户端不再发 ECN 后仍通过） |
 | [realm.rs](../tests/realm.rs) ignored | 3 | 官方客户端 → Rust 服务端、Rust 客户端 → 官方服务端、官方客户端+Salamander → Rust 服务端 | **3/3** |
-| [interop_netops.rs](../tests/interop_netops.rs) ignored | 4 + 3 helper | 官方服务端端口段+Rust 客户端跳、Rust 服务端端口段+官方客户端跳、透明代理+官方 ECH 服务端、透明代理+官方 Gecko+端口段；3 个 netns helper | **7/7**（4 官方 + 3 helper） |
-| [interop_v04.rs](../tests/interop_v04.rs) | 7 + 1 helper | SNI Guard strict/default/disable 双向、静态证书热重载、masquerade proxy+HTTP/HTTPS 监听+官方客户端、ChromeParrot 模式双向 TCP+UDP、ACME+ECH（Pebble）、TUN+官方服务端；1 个 netns helper | **8/8**（7 官方 + 1 helper SKIP；约 4s；本机独立复跑确认） |
+| [interop_netops.rs](../tests/interop_netops.rs) ignored | 4 + 3 helper | 官方服务端端口段+Rust 客户端跳、Rust 服务端端口段+官方客户端跳、透明代理+官方 ECH 服务端、透明代理+官方 Gecko+端口段；3 个 netns helper | **7/7**（4 官方 + 3 helper；约 20s） |
+| [interop_v04.rs](../tests/interop_v04.rs) | 7 + 1 helper | SNI Guard strict/default/disable 双向、静态证书热重载、masquerade proxy+HTTP/HTTPS 监听+官方客户端、ChromeParrot 模式双向 TCP+UDP、ACME+ECH（Pebble）、TUN+官方服务端；1 个 netns helper | **8/8**（7 官方 + 1 helper；ACME+ECH 因未安装 Pebble 按预期 SKIP；约 3s） |
 
 命令示例：
 
 ```sh
-export HYSTERIA_OFFICIAL=/tmp/hysteria-official
+export HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2
 cargo test --release --locked --test interop -- --ignored --nocapture --test-threads=1
 cargo test --release --locked --test interop_ech -- --nocapture --test-threads=1
 cargo test --release --locked --test chrome_parrot -- --ignored --nocapture --test-threads=1
@@ -177,7 +178,8 @@ cargo test --release --locked --test interop_v04 -- --ignored --nocapture --test
 - **TUN+官方**：`interop_v04::tun_official_server` 在嵌套 netns 中运行官方服务端与 Rust TUN 客户端，验证 TCP/UDP 与 SIGTERM 后路由清理；需要 `/dev/net/tun`、veth、策略路由。
 - **透明代理+官方**：`interop_netops` 验证 Rust 客户端 `autoFirewall` + 官方 ECH 服务端（TCP/UDP、转发与本机流量）以及官方 Gecko 服务端 + 端口段 + Rust Gecko+端口跳跃+透明代理。
 - **官方 ACL UDP hijack**：上游官方服务端对 UDP hijack 无回包（lead 记录）；netops 测试已避开该组合。
-- **官方二进制**：`/tmp/hysteria-official` 未带版本 ldflags；互通结果仅适用于该实测二进制与上述配置组合。
+- **官方二进制**：`/tmp/hysteria-official-v2.14.2` 从 `app/v2.14.2` 源码构建（带 release ldflags，`version` 显示 `v2.14.2`）；互通结果仅适用于该实测二进制与上述配置组合。
+- **v0.4.2 测试解析修复**：`interop_v04::start_rust_server` 原先用子串 `server up and running` 匹配就绪日志，启用 masquerade 监听时会误取 `masquerade HTTP server up and running` 的地址；v0.4.2 改为精确匹配消息名，`masquerade_proxy_and_http_listeners_official_client` 恢复通过。
 - **负载下偶发**：一次并行编译高负载时 `transparent` 2 个用例失败，随后单独与全量重跑均 16/16；测试建议在稳定负载下运行。`interop_netops` 官方 ECH 用例的官方服务端就绪竞态已用重试处理（见上）。
 
 ### ACME 测试
@@ -302,14 +304,29 @@ v0.4.0 固定速率与自适应 BBR 三档数据、命令与限制详见 [BBR �
 - **日志**：`--log-format console|json` 与官方 zap 输出逐字段核对（时间/颜色/级别/字段空格/JSON 时间浮点/错误字段/`FATAL`）；真实 Realm 客户端日志输出 `client mode`、`connected to server {"addr": "18.118.85.144:34515", "udpEnabled": true, "tx": 5500000, "count": 1}`、`SOCKS5 server listening {"addr": "127.0.0.1:30910"}`。
 - **服务端配置**：134 已由 `sniff.enabled` 改为 `sniff.enable` 并重启验证；107 的当前 `/etc/web/config.yaml` 已修正，但其 `/app/start.sh` 会从 `config.dat` 重新生成配置，需在 Modal 应用源中同步修改才能持久化。
 
+### v0.4.2 对齐上游 v2.14.2 验证（2027-01-02）
+
+- **上游差异清单**：`app/v2.14.1..app/v2.14.2` 共 7 个提交（`a9dfca7` 服务端关闭通知、`a352ce2` BBR ACK-only STARTUP、`8dcf134` Mimic + 分享 URI、`74e551a`/`3615048` quic-go 更新、`36dcfd4` gandi、`7363dbe` brotli）；逐项对照见 [CHANGELOG](../CHANGELOG.md)。
+- **Go/quic-go 专属项**：每包内存分配与本地 IP 变化后的 `sendmsg: invalid argument` 是 2.14.0 引入的 Go/quic-go 回归；Hysteria-R 使用 Quinn/rustls，客户端不设置源地址，也没有对应代码路径。quic-go v0.67.0 中影响客户端指纹的 ECN 行为已移植；Go 依赖更新不适用于本仓库。
+- **测试**：`cargo test --release --locked` 全量 **557 passed + 37 ignored**；`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo build --release --locked`、`scripts/runtime_smoke.py`、`scripts/test_release_tooling.py` 通过；`vendor/quinn-proto` **328 tests + 3 doc-tests** 通过。
+- **服务端关闭通知**：`tests/shutdown.rs` **2/2**；库级用例中客户端约 0.1ms 观察到关闭、服务端约 83ms 完成排空；同地址重启后原 `Client` 约 3–10ms 重连；CLI SIGTERM 用例客户端约 1.6ms 观察到关闭，服务端正常退出并输出 `received signal, shutting down gracefully` 与 `server stopped`。
+- **BBR ACK-only**：移植上游 `bbr_startup_test.go` 3 项（0.5/5 Mbps ACK 流 × 三档 profile 保持 STARTUP；满路径退出；丢包退出）；临时禁用 `only_acking` 条件时 ACK 流测试会失败，确认测试有效。
+- **ChromeParrot ECN**：库单元测试记录实际出站 `Transmit.ecn`（ChromeParrot 全为 `None`，`disableChromeParrot: true` 有 ECT(0)）；vendored quinn-proto `chrome_parrot_client_disables_ecn` 通过；官方 v2.14.2 ChromeParrot 双向互通仍通过。
+- **Mimic + 分享链接**：`client_starts_mimic_with_share_uri_server` 验证 `hysteria2://`/`hy2://` 作为 `server` 时客户端启动 Mimic 并推导 `remote=127.0.0.1:58000`；配置测试覆盖 `hysteria2:4443`/`hy2:4443` 不被误判为 URI，以及重复 normalize 的幂等性。
+- **官方 v2.14.2 互通**：interop 9/9、interop_ech 4/4、ech 11/11、chrome_parrot 官方 4/4、realm 官方 3/3、interop_netops 7/7、interop_v04 8/8（ACME+ECH 因未安装 Pebble 按预期 SKIP）；详见上方矩阵。
+- **未重跑**：完整弱网矩阵（`network.rs --ignored`）与 10 Gbps 级；官方 v2.14.2 的 Go 专属内存/系统调用回归不适用于 Rust 实现。
+
 ## 已知差异与限制
 
 - **配置解析**：
   - 官方 viper 静默忽略未知字段；Hysteria-R 严格拒绝未知字段并给出相近字段建议（错误不回显配置值）。因此 `sniff.enabled` 这类官方会被静默忽略的拼写错误在 Hysteria-R 中会直接报错；**正确字段是 `sniff.enable`**（`mimic.enabled`、`realm.portMapping.enabled` 保持 `enabled`）。
-  - 官方 `hysteria2+realm://` 分享 URI 出现在官网文档中，但 `app/v2.14.1` 源码尚未实现（仅 `realm://`/`realm+http://`）；Hysteria-R 对齐 v2.14.1，不支持 `hysteria2+realm://` 分享/解析。
+  - 官方 `hysteria2+realm://` 分享 URI 出现在官网文档中，但 `app/v2.14.2` 源码尚未实现（仅 `realm://`/`realm+http://`）；Hysteria-R 对齐 v2.14.2，不支持 `hysteria2+realm://` 分享/解析。
   - Hysteria-R 保留的严格校验：`trafficStats.secret` 非空；`quic.sockopts` 服务端报错；`socks5`/`http` 用户名与密码成对；`tls.clientCertificate`/`clientKey` 成对；`masquerade.string.headers` 禁止逐跳头；监听地址需 IP 或 `:port`（上游接受主机名）；`resolver.*.timeout` 100ms–60s；`sniff.timeout` 1ms–24h；`tcpTProxy`/`udpTProxy`/`tcpRedirect.timeout` 1s–86400s；`quic.init* ≤ max*` 且 `maxIncomingStreams ≤ 1000000`。
   - Hysteria-R 接受的扩展字段（官方会忽略）：`acme.eab`/`insecure`/`caFile`、`tcpForwarding.timeout`、`autoFirewall`、`socks5.realm`、`http.disableUDP`、客户端 `quic.maxIncomingStreams`/`disableStatelessReset`、客户端 `realm.heartbeatInterval`。
 - **传输/流重组**：
+  - ChromeParrot 客户端不再发送 ECN 标记（v0.4.2，对齐上游 v2.14.2/quic-go v0.67.0）；`disableChromeParrot: true` 的普通客户端仍发送 ECT(0)。服务端仍按正常 QUIC 行为发送/处理 ECN。
+  - BBR 在“以接收为主、只发 ACK”时把连接视为 app-limited，不再在 ACK 速率处提前结束 STARTUP（v0.4.2，对齐上游 #1764）。Quinn 以数据报（可能 GSO 合并）为单位报告 `on_sent`，ACK-only/ACK-eliciting 计数按数据报而非逐 QUIC 包统计；ACK-only 报文仍会进入带宽采样（与上游 sampler 跳过非重传报文的既有差异）。
+  - 服务端关闭时向已连接客户端发送 `CONNECTION_CLOSE`（0x100，HTTP/3 `NO_ERROR`），等待排空最多 2s；客户端可立即重连。`Server::run()` 保持不主动关闭的旧语义，CLI 使用 `run_with_shutdown`。
   - ChromeParrot 传输参数仍通告 Chrome 固定初始窗口（6,291,456 / 15,728,640 字节），有效接收窗口为 `max(配置 max, 初始值)` 并通过 `MAX_DATA`/`MAX_STREAM_DATA` 放大（对齐 quic-go 的 `max(config, initial)` 自动调优上限）；流控更新阈值参考已通告初始信用，大窗口配置不会在初始额度耗尽前卡住。
   - quinn-proto 流重组 gap 上限为 20,000（对齐 quic-go `MaxStreamFrameSorterGaps`），平均分片过小的异常流量仍限制 1,024；修复高丢包/高 BDP 路径上因旧 1,024 上限触发 `too many gaps in stream buffer` 断连的问题。超过 20,000 仍按 QUIC 规范关闭连接，与上游一致。
   - 已知残留：极端超额声明带宽（如 30 Mbps 以上灌入约 9 Mbps 路径）时，Hysteria-R 不再断连但持续 goodput 仍可能低于官方 quic-go（窗口增长/丢包恢复/PTO 差异）；按实际带宽设置 `bandwidth.down` 时两者接近（见 [验证记录](#验证记录)）。
@@ -326,8 +343,8 @@ v0.4.0 固定速率与自适应 BBR 三档数据、命令与限制详见 [BBR �
 - **Mimic**：仅 Linux；依赖外部二进制/内核 eBPF/权限；未做真实 Mimic 端到端验证；与端口跳跃/Realms/服务端端口范围互斥；DNS/地址变化不更新过滤器。
 - **ACME**：单证书；通配符仅 DNS-01；`namedotcom` 移除；无静态证书兜底；首次签发同步等待（默认≤120s）；DNS 传播检查依赖解析器/提供商；`HYSTERIA_ACME_DIR` 仅在 `acme.dir` 未设置时生效；ACME+mTLS 未做端到端；ACME+ECH 端到端见 interop_v04。
 - **ACL/DNS/Geo**：表达式为子集（无闭包/谓词/`if` 块/时间函数）；`matches` 用 Rust regex；`$env` 为 struct-like；`dst.ipv4`/`dst.ipv6` 未解析为空字符串；`client?.ip` 未知为空字符串；GeoSite 仅匹配域名；Geo 自动下载默认访问 `cdn.jsdelivr.net`；显式路径不自动更新；`acl test` 不模拟嗅探；`acl test` 拒绝 port 0/空 host（上游接受）且错误文案为 Rust 风格；`check --server` 离线，缺失自动 Geo 数据库延迟到启动解析。
-- **BBR/Brutal**：BBR 为适配 Quinn 回调的移植，丢失批次/带宽采样/无独立 pacing 与上游有差异；Brutal 未逐字节复现 Go 包级调度；1 MB@250ms/5% 方差大；未重跑完整官方弱网对照与 10 Gbps 级测试；回环 profile 数据不代表公网。
+- **BBR/Brutal**：BBR 为适配 Quinn 回调的移植，丢失批次/带宽采样/无独立 pacing 与上游有差异；`on_sent` 自 v0.4.2 起携带 `ack_eliciting`，但按数据报而非逐包计数，ACK-only 报文仍进入采样；Brutal 未逐字节复现 Go 包级调度；1 MB@250ms/5% 方差大；未重跑完整官方弱网对照与 10 Gbps 级测试；回环 profile 数据不代表公网。
 - **CLI**：`ping` 无地址输出 `RTT`（fork 兼容；有地址为 TCP connect 时间）；`speedtest` 默认按时间 10s（`--data-size 0` 仍按时间）；`cert` 默认 host 为系统主机名（失败回退 localhost）、`--valid-for` 用 humantime（含 `d`）；`check-update` 用 GitHub Releases API（非上游更新 API），结果仍同时打印到 stdout；`client --qr` 已 deprecated（用 `share --qr`）。
-- **日志**：与上游 v2.14.1（zap）对齐：`console` 为 `RFC3339 本地时间<TAB>彩色大写级别<TAB>消息<TAB>带空格 JSON 字段`（DEBUG 品红、INFO 蓝、WARN 黄、ERROR/FATAL 红，始终带 ANSI），`json` 为紧凑 JSON（`level`、`time` 为 epoch 毫秒浮点、`msg`、字段按调用顺序）；`FATAL` 始终输出，顶层错误由 `main` 记录为 `FATAL <context> {"error": "<anyhow 链>"}` 并以 1 退出；`error` 为 `None` 时字段省略（如干净断开的 `client disconnected`）；`--log-level` 仍只接受 debug/info/warn/error；本地偏移在 Linux/macOS（64 位 Unix）通过 `localtime_r` 获取，Windows 与 32 位 Unix 暂回退 UTC（`Z`）。与上游的差异：`connected to server` 省略 `ech` 字段（Quinn 未暴露 ECH 接受状态）；`server up and running` 与客户端监听器日志报告实际绑定地址（便于 `:0`，上游报告配置字符串）；`mimic stopped` 记为 ERROR 而不退出进程；服务端收到 SIGTERM 时记录 `received signal, shutting down gracefully` 但不记录上游的 `server stopped`（当前直接取消运行 future）；Hysteria-R 客户端退出时不等待 QUIC CONNECTION_CLOSE 发送，Hysteria-R 服务端通常要等空闲超时后才记录 `client disconnected`（官方客户端可触发立即记录）；`--log-level/--log-format` 不再有裸 ready 行（`server ready`/`client ready`/`TUN listening on` 已移除，脚本改解析 `server up and running` 的 `listen` 与监听器 `addr`/`interface` 字段）；调试 env 在未显式指定级别时提升默认级别。
+- **日志**：与上游 v2.14.2（zap）对齐：`console` 为 `RFC3339 本地时间<TAB>彩色大写级别<TAB>消息<TAB>带空格 JSON 字段`（DEBUG 品红、INFO 蓝、WARN 黄、ERROR/FATAL 红，始终带 ANSI），`json` 为紧凑 JSON（`level`、`time` 为 epoch 毫秒浮点、`msg`、字段按调用顺序）；`FATAL` 始终输出，顶层错误由 `main` 记录为 `FATAL <context> {"error": "<anyhow 链>"}` 并以 1 退出；`error` 为 `None` 时字段省略（如干净断开的 `client disconnected`）；`--log-level` 仍只接受 debug/info/warn/error；本地偏移在 Linux/macOS（64 位 Unix）通过 `localtime_r` 获取，Windows 与 32 位 Unix 暂回退 UTC（`Z`）。与上游的差异：`connected to server` 省略 `ech` 字段（Quinn 未暴露 ECH 接受状态）；`server up and running` 与客户端监听器日志报告实际绑定地址（便于 `:0`，上游报告配置字符串）；`mimic stopped` 记为 ERROR 而不退出进程；服务端收到 SIGINT/SIGTERM 时记录 `received signal, shutting down gracefully`，向已连接客户端发送 CONNECTION_CLOSE 并在排空后记录 `server stopped`（与上游一致；排空等待上限 2s）；Hysteria-R 客户端退出时仍不等待 QUIC CONNECTION_CLOSE 发送；服务端在关闭/重启时不再等待空闲超时才记录 `client disconnected`；`--log-level/--log-format` 不再有裸 ready 行（`server ready`/`client ready`/`TUN listening on` 已移除，脚本改解析 `server up and running` 的 `listen` 与监听器 `addr`/`interface` 字段）；调试 env 在未显式指定级别时提升默认级别。
 - **平台与发布**：完整功能验证主要在 Linux x86_64；macOS/Windows 运行时 CI 已在 v0.4.0 实际通过（Linux 专属的 netns/TProxy/TUN 等用例在这些平台按 cfg 跳过）；透明代理仅 Linux；TUN macOS/Windows 限制见上；Linux glibc 产物要求 glibc 2.39+（旧发行版用 musl 静态产物）；GitHub Actions 的 macOS/Windows/musl 运行、Release 7 资产与 GHCR 多架构镜像均已在 v0.4.0 实际验证。
 - **其它**：管理 API 明文、缺 `/dump/streams`；无每用户带宽配额；`auth.http` 超时 8s（上游 10s）；`auth.command` 参数在进程列表可见；无 DNS 出站（仅 ACL 前置 resolver）；无 10 Gbps 级基准；部分跨特性组合（Mimic+ChromeParrot、TUN+Realms、ECH+Gecko、ACME+mTLS）未做端到端验证。

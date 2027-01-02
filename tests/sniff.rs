@@ -1,7 +1,7 @@
 //! Integration tests for protocol sniffing (TLS SNI, HTTP Host, QUIC SNI).
 //!
 //! Fixtures under `tests/fixtures/sniff/` are the packet captures from upstream
-//! Hysteria v2.14.1 `extras/sniff/testdata` (Chrome, Firefox, curl, quiche,
+//! Hysteria v2.14.2 `extras/sniff/testdata` (Chrome, Firefox, curl, quiche,
 //! ngtcp2, aioquic).
 
 use std::time::{Duration, Instant};

@@ -1,6 +1,6 @@
 # ACL 的 GeoIP / GeoSite
 
-Hysteria-R 在服务端 ACL 中支持 v2fly 格式的 GeoIP/GeoSite 数据文件，以及 legacy ACL 的 `geoip:`、`geosite:` 规则与表达式 ACL 的 `geoip()`、`geosite()` 匹配函数。匹配语义对齐 Hysteria v2.14.1（包括 `inverse_match`、`name@attr` 属性过滤、IPv4-mapped IPv6 处理与 `geoip:private` 回退）。
+Hysteria-R 在服务端 ACL 中支持 v2fly 格式的 GeoIP/GeoSite 数据文件，以及 legacy ACL 的 `geoip:`、`geosite:` 规则与表达式 ACL 的 `geoip()`、`geosite()` 匹配函数。匹配语义对齐 Hysteria v2.14.2（包括 `inverse_match`、`name@attr` 属性过滤、IPv4-mapped IPv6 处理与 `geoip:private` 回退）。
 
 v0.4.0 起，未显式配置数据文件路径时，服务端会在规则引用 Geo 数据时**自动下载** `geoip.dat`/`geosite.dat`，并按 `acl.geoUpdateInterval` 定时刷新；也可继续显式指定本地文件。ACL 规则语法、出站、resolver 与嗅探见 [ACL、出站、DNS 与协议嗅探](acl.md)。
 
@@ -200,4 +200,4 @@ cargo test --release --locked --test acl_expr -- --nocapture
 - `tests/acl_geo.rs` **10 passed**：GeoIP 解析/匹配与协议端口、GeoSite 匹配（Full/RootDomain/Plain/Regex）、IPv4-mapped、`@attr`、`inverse_match`、`geoip:private` 回退、缺失/损坏/空数据与非法规则、rewrite 互斥、`check --server`。
 - `tests/acl_expr.rs` **19 passed**：表达式与 legacy 一致性、`geoip("private", client.ip)`/`geosite("test")` 表达式匹配、`rulesFile`、`acl translate`/`acl test`、Geo 自动下载与离线校验（mock HTTP）、显式缺失文件报错等。
 - 库单元测试 `parses_upstream_v2fly_databases` 为 `#[ignore]`，需要 `/tmp/hysteria-upstream` 下的 v2fly 数据文件（`cargo test --release --locked --lib -- --ignored` 可运行）。
-- 官方 v2.14.1 对照：`acl translate` 与 `acl test` 输出在已测用例上与官方逐字节一致（见 `tests/acl_expr.rs::acl_translate_matches_official_output`、`acl_test_api_matches_official_format`）。
+- 官方 v2.14.2 对照：`acl translate` 与 `acl test` 输出在已测用例上与官方逐字节一致（见 `tests/acl_expr.rs::acl_translate_matches_official_output`、`acl_test_api_matches_official_format`）。

@@ -2,7 +2,7 @@
 
 ECH 加密 TLS 握手中的 ClientHello，包括真实 SNI。启用后，链路上的中间设备只能看到明文的外层「公开域名」（public name），真实服务器域名被封装在加密负载中。Hysteria 的 TLS 在 QUIC 上运行（TLS 1.3），因此 ECH 作用于 QUIC 握手。
 
-v0.4.0 起 Hysteria-R **客户端与服务端均支持 ECH**：服务端用 `ech.keyPath` 加载 ECH 密钥并终止 ECH；客户端用 `tls.ech` 发送 ECH，并支持服务端返回的 retry configs（密钥轮换）自动重试一次。实现与官方 Hysteria v2.14.1 及 `sing-box` 的 ECH 密钥格式兼容。
+v0.4.0 起 Hysteria-R **客户端与服务端均支持 ECH**：服务端用 `ech.keyPath` 加载 ECH 密钥并终止 ECH；客户端用 `tls.ech` 发送 ECH，并支持服务端返回的 retry configs（密钥轮换）自动重试一次。实现与官方 Hysteria v2.14.2 及 `sing-box` 的 ECH 密钥格式兼容。
 
 示例：[examples/ech-client.yaml](../examples/ech-client.yaml)（客户端）、[examples/ech-server.yaml](../examples/ech-server.yaml)（服务端）。
 
@@ -124,7 +124,7 @@ tls:
 - **公开域名与证书**：证书 SAN 需同时覆盖真实域名与公开域名；自签测试请用 `hysteria-r cert --host inner.example.com,public.example.com`。
 - **`ech` 子命令**：只生成 X25519/HKDF-SHA256 的 ECHConfig（与官方默认一致）；不支持自定义 KEM 或扩展。
 
-## 与官方 v2.14.1 互通
+## 与官方 v2.14.2 互通
 
 测试覆盖：
 

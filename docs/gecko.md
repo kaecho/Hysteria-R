@@ -2,7 +2,7 @@
 
 Gecko 是 Hysteria 2 的实验性混淆层（上游自 v2.9.2 起提供），在 [Salamander](https://v2.hysteria.network/zh/docs/advanced/Full-Client-Config/#_4) 的基础上进一步打乱 QUIC 握手的报文大小：Salamander 负责把每个 UDP 数据报变成无特征随机字节，Gecko 则把 QUIC 长头部（握手）包拆成 2–8 个随机大小、随机填充的分片，短头部（数据）包保持原样。它用于对抗按握手包大小做统计指纹的 DPI。
 
-Hysteria-R 的 Gecko 实现与上游 v2.14.1 的线格式一致，客户端和服务端均已实现并完成双向互通（见[兼容性记录](compatibility.md)）。Gecko 不承担 TLS 身份验证；TLS 证书校验与认证仍由上层完成。
+Hysteria-R 的 Gecko 实现与上游 v2.14.2 的线格式一致，客户端和服务端均已实现并完成双向互通（见[兼容性记录](compatibility.md)）。Gecko 不承担 TLS 身份验证；TLS 证书校验与认证仍由上层完成。
 
 示例：[examples/gecko.yaml](../examples/gecko.yaml)（客户端）与 [examples/gecko-server.yaml](../examples/gecko-server.yaml)（服务端）。
 
@@ -94,11 +94,11 @@ Gecko 在 Salamander 之外再包一层帧。每个 QUIC 长头部包（首字�
 cargo test --release --locked --test features -- --nocapture
 ```
 
-与官方 v2.14.1 的互通测试见 [tests/interop.rs](../tests/interop.rs) 和[兼容性记录](compatibility.md)。
+与官方 v2.14.2 的互通测试见 [tests/interop.rs](../tests/interop.rs) 和[兼容性记录](compatibility.md)。
 
 ## 限制
 
-- 上游将 Gecko 标为实验性功能；Hysteria-R 的帧处理与参数范围按 v2.14.1 实现，不保证与更早或未来版本互通。
+- 上游将 Gecko 标为实验性功能；Hysteria-R 的帧处理与参数范围按 v2.14.2 实现，不保证与更早或未来版本互通。
 - 只对 QUIC 长头部（握手）包做分片；短头部数据包仅经 Salamander 混淆。它不会把流量伪装成 TCP，也不改变 QUIC 的版本或 ALPN。
 - 不提供 `obfs.gecko` 的逐包调试输出；排障时请先核对两端密码、类型与版本。
 - 若网络完全阻断 UDP，Gecko 也无能为力；若 DPI 检查 TCP 外观或 QUIC 握手指纹，可考虑 [Mimic](mimic.md) 或 [ChromeParrot](chrome-parrot.md)（两者与 Gecko 的组合未做端到端验证）。

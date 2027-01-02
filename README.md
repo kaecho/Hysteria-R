@@ -4,25 +4,25 @@
 [![Release](https://img.shields.io/github/v/release/kaecho/Hysteria-R)](https://github.com/kaecho/Hysteria-R/releases/latest)
 [![GHCR](https://img.shields.io/badge/ghcr.io-kaecho%2Fhysteria-r-2496ED?logo=docker&logoColor=white)](https://github.com/kaecho/Hysteria-R/pkgs/container/hysteria-r)
 
-独立实现 [Hysteria 2](https://v2.hysteria.network/docs/developers/Protocol/) 的 Rust 客户端、服务端和库。当前版本 **0.4.1**，兼容性基准为官方 [app/v2.14.1](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.1)。同一个 QUIC 连接可复用转发多个 TCP、UDP 目标，并提供 SOCKS5/HTTP 代理、TUN、Realms（UDP 打洞）、端口跳跃、Salamander/Gecko 混淆、ChromeParrot、Mimic、客户端与服务端 ECH、ACME 自动证书（HTTP-01/TLS-ALPN-01/DNS-01）、masquerade 反向代理、表达式 ACL/出站/自定义 DNS/嗅探、Linux 透明代理与自动防火墙、BBR 三档与 Brutal 调优，以及 `ech`/`acl`/`qr` 等 CLI 工具。
+独立实现 [Hysteria 2](https://v2.hysteria.network/docs/developers/Protocol/) 的 Rust 客户端、服务端和库。当前版本 **0.4.2**，兼容性基准为官方 [app/v2.14.2](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.2)。同一个 QUIC 连接可复用转发多个 TCP、UDP 目标，并提供 SOCKS5/HTTP 代理、TUN、Realms（UDP 打洞）、端口跳跃、Salamander/Gecko 混淆、ChromeParrot、Mimic、客户端与服务端 ECH、ACME 自动证书（HTTP-01/TLS-ALPN-01/DNS-01）、masquerade 反向代理、表达式 ACL/出站/自定义 DNS/嗅探、Linux 透明代理与自动防火墙、BBR 三档与 Brutal 调优，以及 `ech`/`acl`/`qr` 等 CLI 工具。
 
 应用和协议代码由 Rust 编写。工程不包含 Go 源码、Go 绑定或现成的 Hysteria 实现；常规构建、运行和测试都不需要官方程序，官方二进制只在互通测试中充当协议对端。使用 Tokio、Quinn、h3、rustls 等通用库；TLS 的 AWS-LC 后端含原生代码，需要可用的本机 C 构建工具。为支持服务端 ECH 终止与 ChromeParrot，仓库内以 `[patch.crates-io]` 方式维护了 `vendor/rustls` 与 `vendor/quinn-proto` 的最小补丁。
 
 **当前仍在完善中。** Linux x86_64 上完成全部功能验证；macOS（arm64/x86_64）与 Windows（x86_64）的运行时测试矩阵与运行时冒烟已在 v0.4.0 CI 中通过。透明代理与 TUN 的平台差异见各专题文档；完整功能对照、限制和实测记录见[兼容性记录](docs/compatibility.md)。
 
-## v0.4.1 功能概览
+## v0.4.2 功能概览
 
-v0.4.1 为兼容性与稳定性修复版本（配置兼容官方 v2.14.1、日志对齐官方 zap、ChromeParrot 接收窗口、流重组 gap 上限、Realm 客户端日志地址），功能范围与 v0.4.0 相同，详见 [CHANGELOG](CHANGELOG.md)。
+v0.4.2 为对齐官方 v2.14.2 的行为修复版本：服务端关闭/重启时通知已连接客户端（立即重连）、BBR 在“只发 ACK”时保持 STARTUP（修复下载后上传起步慢）、ChromeParrot 客户端不再发送 ECN 标记，并补充 Mimic + 分享链接回归测试与测试解析修复；功能范围与 v0.4.0/v0.4.1 相同，详见 [CHANGELOG](CHANGELOG.md)。
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
 | 核心协议 | 可用 | QUIC/TLS 1.3/HTTP/3、多用户与 HTTP/命令认证、TCP/UDP 多目标转发、SOCKS5/HTTP 共端口、管理 API、测速、证书生成、分享 URI/QR |
 | [TUN 模式](docs/tun.md) | 新增 | 客户端虚拟网卡 + 用户态 TCP/UDP/ICMP；Linux 完整支持并端到端验证；macOS 实验性；Windows 仅 IPv4/手动路由 |
-| [Realms](docs/realm.md) | 新增 | `realm://`/`realm+http://` rendezvous、STUN、UDP 打洞、心跳/重注册、NAT-PMP/PCP/UPnP 端口映射；与官方 v2.14.1 双向互通 |
+| [Realms](docs/realm.md) | 新增 | `realm://`/`realm+http://` rendezvous、STUN、UDP 打洞、心跳/重注册、NAT-PMP/PCP/UPnP 端口映射；与官方 v2.14.2 双向互通 |
 | [ECH](docs/ech.md) | 完善 | 客户端 + **服务端 ECH 终止**、`ech` 生成命令、retry configs 自动重试一次、密钥轮换、官方密钥兼容、ACME+ECH |
 | [Mimic](docs/mimic.md) | 新增 | 集成外部 eBPF Mimic：过滤器推导、子进程/就绪/清理、复用已有实例；仅 Linux，不能与端口跳跃/Realms/服务端端口范围同用 |
-| [ChromeParrot](docs/chrome-parrot.md) | 新增 | 客户端默认启用 Chrome 形状的 QUIC 传输参数、Initial 包与 TLS ClientHello；`quic.disableChromeParrot` 关闭；与官方结构对齐 |
-| [BBR 三档与 Brutal](docs/bbr.md) | 新增/改进 | `congestion.bbrProfile: standard/conservative/aggressive`；Brutal 按包 ACK 采样、无上限窗口、令牌桶 pacer；基准数据见文档 |
+| [ChromeParrot](docs/chrome-parrot.md) | 新增/修复 | 客户端默认启用 Chrome 形状的 QUIC 传输参数、Initial 包与 TLS ClientHello；`quic.disableChromeParrot` 关闭；与官方结构对齐；v0.4.2 起客户端不再发送 ECN 标记 |
+| [BBR 三档与 Brutal](docs/bbr.md) | 新增/改进 | `congestion.bbrProfile: standard/conservative/aggressive`；Brutal 按包 ACK 采样、无上限窗口、令牌桶 pacer；v0.4.2 起“只发 ACK”时保持 STARTUP；基准数据见文档 |
 | [ACL/出站/DNS/嗅探](docs/acl.md) | 新增 | 表达式 ACL（`acl.rules`/`rulesFile`、`let`/`in`/`..`/matcher/hijack）、legacy 兼容、`direct`/`socks5`/`http` outbounds、system/udp/tcp/tls/https resolver、HTTP/TLS/QUIC 嗅探、Geo 自动下载与定时刷新 |
 | [Masquerade](docs/masq.md) | 新增 | `type: proxy` 反向代理（HTTP/HTTPS/Unix socket、`rewriteHost`/`xForwarded`/`insecure`）、`listenHTTP`/`listenHTTPS`/`forceHTTPS`、`Alt-Svc` |
 | [TLS/SNI Guard](docs/tls.md) | 新增 | `tls.sniGuard: dns-san`（默认）/`strict`/`disable`；静态证书 mtime 热更新；ACME/HTTPS 监听共用 Guard |
@@ -118,14 +118,14 @@ curl http://127.0.0.1:19000/
 | `acl translate [FILE|-]` | 把 legacy ACL 文本转换为等价的 `acl.rules` YAML；`-` 或省略从 stdin 读取；输出与官方逐字节一致（已测用例） |
 | `acl test <host:port> [-c server.yaml] [--proto tcp\|udp] [--auth ID] [--client IP[:port]] [--ipv4 IP] [--ipv6 IP] [--no-resolve]` | 模拟服务端解析/ACL/出站选择，输出 `Request/Resolved/Rule/Outbound[/Hijacked]`；不连接目标；会 `warm_geo`（可能下载 Geo 数据） |
 | `check-update` | 查询 GitHub Releases API 并报告是否有新版本；失败非零退出 |
-| `version` | 输出版本（`hysteria-r 0.4.1`） |
+| `version` | 输出版本（`hysteria-r 0.4.2`） |
 
-全局选项：`-l/--log-level`（`HYSTERIA_LOG_LEVEL`；debug/info/warn/error，默认 info）、`-f/--log-format`（`HYSTERIA_LOG_FORMAT`；console/text/json，默认 console）、`--disable-update-check`（`HYSTERIA_DISABLE_UPDATE_CHECK=1/true/yes`）。日志输出到 stderr，格式与官方 Hysteria v2.14.1（zap）一致：
+全局选项：`-l/--log-level`（`HYSTERIA_LOG_LEVEL`；debug/info/warn/error，默认 info）、`-f/--log-format`（`HYSTERIA_LOG_FORMAT`；console/text/json，默认 console）、`--disable-update-check`（`HYSTERIA_DISABLE_UPDATE_CHECK=1/true/yes`）。日志输出到 stderr，格式与官方 Hysteria v2.14.2（zap）一致：
 
 - `console`：`RFC3339 本地时间<TAB>彩色大写级别<TAB>消息<TAB>{"字段": 值}`（INFO 蓝、DEBUG 品红、WARN 黄、ERROR/FATAL 红；字段为带空格 JSON，如 `2027-01-01T12:15:51+08:00	INFO	connected to server	{"addr": "1.2.3.4:443", "udpEnabled": true, "tx": 0, "count": 1}`）。
 - `json`：紧凑 JSON，键顺序 `level`、`time`（epoch 毫秒浮点数）、`msg`、字段；如 `{"level":"info","time":1798776951033.3164,"msg":"server up and running","listen":"0.0.0.0:443"}`。
 - `FATAL` 始终输出（配置/启动/命令失败等顶层错误，退出码 1）；`--log-level error` 仍显示 FATAL。
-- `--log-level info` 输出官方生命周期事件：`client mode`、`connected to server`、`SOCKS5 server listening` / `HTTP proxy server listening` / `TCP|UDP forwarding listening` / `TCP|UDP transparent proxy listening` / `TCP redirect listening` / `TUN listening`、`server mode`、`server up and running`、`client connected` / `client disconnected`、`realm registered` / `realm deregistered`、`ECH enabled ...`、`masquerade HTTP(S) server up and running`、`traffic stats server up and running`、`received signal, shutting down gracefully`、`update available` 等。
+- `--log-level info` 输出官方生命周期事件：`client mode`、`connected to server`、`SOCKS5 server listening` / `HTTP proxy server listening` / `TCP|UDP forwarding listening` / `TCP|UDP transparent proxy listening` / `TCP redirect listening` / `TUN listening`、`server mode`、`server up and running`、`client connected` / `client disconnected`、`realm registered` / `realm deregistered`、`ECH enabled ...`、`masquerade HTTP(S) server up and running`、`traffic stats server up and running`、`received signal, shutting down gracefully`、`server stopped`、`update available` 等。
 - `--log-level debug` 额外输出 `SOCKS5 TCP/UDP request|closed|error`、`HTTP CONNECT|HTTP request|closed|error`、`TCP|UDP request|closed|error`、`TUN TCP/UDP ...`、透明代理/Realm 请求与关闭事件等。
 - 不再输出旧的裸 `server ready ...`、`client ready ...`、`TUN listening on ...` 行；脚本/测试改为解析 `server up and running` 的 `listen` 字段、各监听器 `... listening` 的 `addr` 或 `interface` 字段（`server up and running` 与监听器日志报告实际绑定地址，便于 `listen: ...:0`）。
 - `HYSTERIA_BRUTAL_DEBUG`/`HYSTERIA_BBR_DEBUG`/`HYSTERIA_REALM_DEBUG`/`HYSTERIA_TUN_DEBUG` 在未显式指定日志级别时会把默认级别提升为 debug；其中 BBR/Brutal/TUN 调试输出经统一 logger 输出（console/json 均生效）。
@@ -143,7 +143,7 @@ curl http://127.0.0.1:19000/
 
 ## 配置要点
 
-字段由 [config.rs](src/config.rs) 定义，相对路径按进程工作目录解析。配置语法与官方 Hysteria v2.14.1 对齐；完整字段对照见[官方 v2.14.1 配置字段兼容矩阵](docs/compatibility.md#官方-v2141-配置字段兼容矩阵)，各专题文档见下。
+字段由 [config.rs](src/config.rs) 定义，相对路径按进程工作目录解析。配置语法与官方 Hysteria v2.14.2 对齐；完整字段对照见[官方 v2.14.2 配置字段兼容矩阵](docs/compatibility.md#官方-v2142-配置字段兼容矩阵)，各专题文档见下。
 
 - **严格解析**：字段名与官方一致且区分大小写；未知字段报错并给出最相近字段建议（如 `sniff.enabled` → `did you mean sniff.enable?`、`tls.sni_guard` → `tls.sniGuard`），错误信息不回显配置值。官方 viper 会静默忽略未知字段，拼写错误可能被掩盖。
 - **官方开关字段**：`sniff.enable` 是官方字段（**不是** `enabled`）；`mimic.enabled`、`realm.portMapping.enabled` 使用 `enabled`。
@@ -228,7 +228,7 @@ curl http://127.0.0.1:19000/
 
 ### 代理增强（HTTP/2 与 Upgrade）
 
-本地 HTTP 代理在明文 TCP 单监听上自动识别 HTTP/1.1 与 HTTP/2（仅 h2c prior knowledge）：支持 CONNECT、普通转发、HTTP/1.1 Upgrade（101 双向桥接）、HTTP/2 extended CONNECT（仅 websocket 映射为 HTTP/1.1 Upgrade）；逐请求 Basic 认证，h2 407 后连接可继续使用。**这些是 Hysteria-R 超出上游 v2.14.1 的增强**（上游 HTTP 代理仅 HTTP/1.1 且剥离 Upgrade）；限制与差异见[限制与未实现](#限制与未实现)。
+本地 HTTP 代理在明文 TCP 单监听上自动识别 HTTP/1.1 与 HTTP/2（仅 h2c prior knowledge）：支持 CONNECT、普通转发、HTTP/1.1 Upgrade（101 双向桥接）、HTTP/2 extended CONNECT（仅 websocket 映射为 HTTP/1.1 Upgrade）；逐请求 Basic 认证，h2 407 后连接可继续使用。**这些是 Hysteria-R 超出上游 v2.14.2 的增强**（上游 HTTP 代理仅 HTTP/1.1 且剥离 Upgrade）；限制与差异见[限制与未实现](#限制与未实现)。
 
 ## 验证
 
@@ -240,15 +240,15 @@ cargo test --release --locked --test network -- --ignored --nocapture
 ```
 
 - 常规测试使用临时证书与动态端口；Linux 专属测试（`transparent`、`tun`、`mimic`、`interop_netops`）在 macOS/Windows 通过 `#![cfg(target_os = "linux")]` 编译为空；`interop*` 在未设置 `HYSTERIA_OFFICIAL` 时自动跳过；ACME 的 Pebble 用例在无 Pebble 时自动跳过。
-- 官方 v2.14.1 互通（需要 `HYSTERIA_OFFICIAL=/tmp/hysteria-official`；netns 用例需要 `unshare -Urn` 与 `nft`/`iptables`）：
+- 官方 v2.14.2 互通（需要 `HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2`，可从 `app/v2.14.2` 源码构建；netns 用例需要 `unshare -Urn` 与 `nft`/`iptables`）：
 
 ```sh
-HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test interop -- --ignored --nocapture
-HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test interop_ech -- --nocapture
-HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test chrome_parrot -- --ignored --nocapture
-HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test realm -- --ignored --nocapture
-HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test interop_netops -- --ignored --nocapture
-HYSTERIA_OFFICIAL=/tmp/hysteria-official cargo test --release --locked --test interop_v04 -- --ignored --nocapture --test-threads=1
+HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2 cargo test --release --locked --test interop -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2 cargo test --release --locked --test interop_ech -- --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2 cargo test --release --locked --test chrome_parrot -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2 cargo test --release --locked --test realm -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2 cargo test --release --locked --test interop_netops -- --ignored --nocapture
+HYSTERIA_OFFICIAL=/tmp/hysteria-official-v2.14.2 cargo test --release --locked --test interop_v04 -- --ignored --nocapture --test-threads=1
 ```
 
 - ACME Pebble 端到端（自动发现 `PEBBLE_BIN`、`/tmp/gobin/pebble` 或 `go env GOPATH` 下的 Pebble test 目录；不存在时跳过）：
@@ -258,7 +258,7 @@ PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme -- --noca
 PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme_dns -- --nocapture
 ```
 
-- 本机验证结果：全量 **549 passed + 37 ignored**（0 failed）；`config_compat` **12/12**；官方互通 interop **9/9**、ech **11/11**、interop_ech **4/4**、chrome_parrot 官方 **4/4**、realm 官方 **3/3**、interop_netops 官方 **7/7**（含 3 helper）、interop_v04 **8/8**（7 官方 + 1 helper）、ACME Pebble **15 + 6**、TUN **6 + 1**、transparent **16 + 1**、network **3 + 2**；详细矩阵与弱网数据见[兼容性记录](docs/compatibility.md)。24 个示例配置已用构建出的二进制逐个 `check`/`check --server` 校验通过（自签证书、`ech` 生成的 `ech.pem` 与 Geo 数据放在临时目录，不提交）。
+- 本机验证结果：全量 **557 passed + 37 ignored**（0 failed）；`config_compat` **12/12**、`shutdown` **2/2**、`mimic` **3/3**；官方 v2.14.2 互通 interop **9/9**、ech **11/11**、interop_ech **4/4**、chrome_parrot 官方 **4/4**、realm 官方 **3/3**、interop_netops 官方 **7/7**（含 3 helper）、interop_v04 **8/8**（7 官方 + 1 helper）、ACME Pebble **15 + 6**、TUN **6 + 1**、transparent **16 + 1**、network **3 + 2**；详细矩阵与弱网数据见[兼容性记录](docs/compatibility.md)。24 个示例配置已用构建出的二进制逐个 `check`/`check --server` 校验通过（自签证书、`ech` 生成的 `ech.pem` 与 Geo 数据放在临时目录，不提交）。
 - 运行时冒烟（无需 root/外部服务）：`python3 scripts/runtime_smoke.py --binary target/release/hysteria-r`；发布脚本自测：`python3 scripts/test_release_tooling.py`。
 
 ## CI/CD 与发布
@@ -283,7 +283,7 @@ PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme_dns -- --
 
 [.github/workflows/release.yml](.github/workflows/release.yml) 在推送 `v*` tag 或手动 `workflow_dispatch` 时运行：
 
-1. `prepare`：校验 tag 与 `Cargo.toml`/`Cargo.lock` 一致（tag 必须是 `v<version>`，如 `v0.4.1`）；预发布版本（如 `0.4.0-rc.1`）发布为 pre-release 且不替换 latest。
+1. `prepare`：校验 tag 与 `Cargo.toml`/`Cargo.lock` 一致（tag 必须是 `v<version>`，如 `v0.4.2`）；预发布版本（如 `0.4.0-rc.1`）发布为 pre-release 且不替换 latest。
 2. `build`：构建 7 个目标并打包：Linux x86_64/aarch64（glibc，Ubuntu 24.04 基线，要求 glibc 2.39+）、Linux x86_64/aarch64（静态 musl，无 glibc 依赖）、macOS x86_64/arm64、Windows x86_64。
 3. `publish`：生成 `SHA256SUMS`、校验全部归档（格式/架构/musl 静态链接，并实际运行 Linux x86_64 的 glibc 与 musl 二进制及运行时冒烟），发布 GitHub Release 并设为 latest（稳定版）。
 4. `image`：在 Release 校验通过后，用原生 Linux 二进制组装并推送多架构镜像 `ghcr.io/kaecho/hysteria-r`（`linux/amd64`、`linux/arm64`；仅该 job 有 `packages: write`）。
@@ -291,13 +291,13 @@ PEBBLE_BIN=/tmp/gobin/pebble cargo test --release --locked --test acme_dns -- --
 发布资产（7 个归档 + `SHA256SUMS`）：
 
 ```text
-hysteria-r_0.4.1_linux_x86_64.tar.gz        # glibc 2.39+
-hysteria-r_0.4.1_linux_x86_64-musl.tar.gz   # 静态 musl
-hysteria-r_0.4.1_linux_aarch64.tar.gz       # glibc 2.39+
-hysteria-r_0.4.1_linux_aarch64-musl.tar.gz  # 静态 musl
-hysteria-r_0.4.1_macos_x86_64.tar.gz
-hysteria-r_0.4.1_macos_aarch64.tar.gz
-hysteria-r_0.4.1_windows_x86_64.zip
+hysteria-r_0.4.2_linux_x86_64.tar.gz        # glibc 2.39+
+hysteria-r_0.4.2_linux_x86_64-musl.tar.gz   # 静态 musl
+hysteria-r_0.4.2_linux_aarch64.tar.gz       # glibc 2.39+
+hysteria-r_0.4.2_linux_aarch64-musl.tar.gz  # 静态 musl
+hysteria-r_0.4.2_macos_x86_64.tar.gz
+hysteria-r_0.4.2_macos_aarch64.tar.gz
+hysteria-r_0.4.2_windows_x86_64.zip
 SHA256SUMS
 ```
 
@@ -313,11 +313,11 @@ Linux 旧发行版（glibc < 2.39、Alpine 等）请使用 `linux_*_musl` 静态
 ### GHCR 镜像
 
 ```sh
-docker pull ghcr.io/kaecho/hysteria-r:0.4.1
+docker pull ghcr.io/kaecho/hysteria-r:0.4.2
 docker pull ghcr.io/kaecho/hysteria-r:latest      # 仅稳定版更新 latest
 ```
 
-镜像由各平台原生 Linux 二进制组装（[Dockerfile.release](Dockerfile.release)，运行时 `debian:trixie-slim` + `ca-certificates`/`tzdata`，入口 `hysteria-r`，默认工作目录 `/etc/hysteria-r`）。标签：`0.4.1`、`v0.4.1`，稳定版额外更新 `latest`；预发布只推版本标签，不移动 `latest`。镜像发布在 GitHub Release 校验通过之后。
+镜像由各平台原生 Linux 二进制组装（[Dockerfile.release](Dockerfile.release)，运行时 `debian:trixie-slim` + `ca-certificates`/`tzdata`，入口 `hysteria-r`，默认工作目录 `/etc/hysteria-r`）。标签：`0.4.2`、`v0.4.2`，稳定版额外更新 `latest`；预发布只推版本标签，不移动 `latest`。镜像发布在 GitHub Release 校验通过之后。
 
 ### Docker 与本地发布辅助
 
@@ -334,15 +334,15 @@ docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
 
 ## 限制与未实现
 
-以下为 v0.4.1 已知限制、与上游的差异或未验证项，请勿按上游完整能力预期：
+以下为 v0.4.2 已知限制、与上游的差异或未验证项，请勿按上游完整能力预期：
 
 - **配置解析**：
-  - 字段名与官方 v2.14.1 一致且严格解析；未知字段报错并给出相近字段建议（如 `sniff.enabled` → `did you mean sniff.enable?`），错误不回显配置值。官方 viper 会静默忽略未知字段，`sniff.enabled: true` 在官方服务端不会报错但嗅探实际关闭；Hysteria-R 会明确报错。官方字段是 `sniff.enable`，而 `mimic.enabled`、`realm.portMapping.enabled` 保持 `enabled`。
-  - 官方 `hysteria2+realm://` 分享 URI 仅在官网文档中出现，`app/v2.14.1` 源码未实现；Hysteria-R 对齐 v2.14.1（支持 `realm://`/`realm+http://`）。
+  - 字段名与官方 v2.14.2 一致且严格解析；未知字段报错并给出相近字段建议（如 `sniff.enabled` → `did you mean sniff.enable?`），错误不回显配置值。官方 viper 会静默忽略未知字段，`sniff.enabled: true` 在官方服务端不会报错但嗅探实际关闭；Hysteria-R 会明确报错。官方字段是 `sniff.enable`，而 `mimic.enabled`、`realm.portMapping.enabled` 保持 `enabled`。
+  - 官方 `hysteria2+realm://` 分享 URI 仅在官网文档中出现，`app/v2.14.2` 源码未实现；Hysteria-R 对齐 v2.14.2（支持 `realm://`/`realm+http://`）。
   - Hysteria-R 保留的严格校验：`trafficStats.secret` 非空、`quic.sockopts` 仅客户端、`socks5`/`http` 用户名与密码成对、`tls.clientCertificate`/`clientKey` 成对、监听地址需 IP 或 `:port`、`resolver.*.timeout` 100ms–60s、`sniff.timeout` 1ms–24h、`quic.init* ≤ max*` 等；完整列表见[兼容性记录](docs/compatibility.md#已知差异与限制)。
 - **代理协议边界**：
   - 本地 HTTP 代理的非 CONNECT `https://` 绝对 URI 不支持（请使用 CONNECT）；CONNECT 目标必须显式写 `host:port`（上游无端口默认 80）。
-  - HTTP/1.1 Upgrade、HTTP/2 h2c（prior knowledge）、HTTP/2 extended CONNECT（仅 websocket）是 Hysteria-R 的**增强**，超出上游 v2.14.1（上游仅 HTTP/1.1 且剥离 Upgrade）；本地代理无 TLS/ALPN h2，`Upgrade: h2c` 不升级（按普通 HTTP/1.1 处理）。
+  - HTTP/1.1 Upgrade、HTTP/2 h2c（prior knowledge）、HTTP/2 extended CONNECT（仅 websocket）是 Hysteria-R 的**增强**，超出上游 v2.14.2（上游仅 HTTP/1.1 且剥离 Upgrade）；本地代理无 TLS/ALPN h2，`Upgrade: h2c` 不升级（按普通 HTTP/1.1 处理）。
   - SOCKS5 BIND 返回 code 7、UDP 分片（FRAG≠0）丢弃且不重组——与上游一致的不支持项；SOCKS5 UDP ASSOCIATE 正常。
   - 不支持本地代理的 HTTP/3；HTTP/2 仅 h2c prior knowledge；不提供 WebSocket 之外的 extended CONNECT 协议。
 - **平台与系统集成**：
@@ -357,9 +357,9 @@ docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
   - 静态证书热更新按 mtime 判断；ACME 不使用静态热更新。
 - **ACME**：单证书（不按 SNI 分证书）；通配符仅 DNS-01；不支持 `namedotcom`；无静态证书兜底；首次签发在启动时同步等待（默认最多 120s）；DNS 传播检查依赖解析器与提供商 API；ACME+ECH 的 Pebble 端到端结果见兼容性记录。
 - **ACL/DNS/Geo**：表达式为 expr-lang 子集（无闭包/谓词/`if` 块/时间函数）；`matches` 用 Rust regex；GeoSite 仅匹配域名（IP 字面量需配合嗅探）；Geo 自动下载默认访问 `cdn.jsdelivr.net`；显式路径不自动更新；`acl test` 不模拟嗅探；`acl test` 拒绝 port 0/空 host（上游接受）且错误文案为 Rust 风格。
-- **BBR/Brutal**：BBR 是适配 Quinn 回调的移植，非逐包/逐字节复现上游；Brutal 未逐字节复现 Go 包级调度；1 MB 短传输在 250 ms/5% 下方差大；v0.4.0 未重跑完整官方弱网对照与 10 Gbps 级测试；回环 profile 数据不代表公网。
+- **BBR/Brutal**：BBR 是适配 Quinn 回调的移植，非逐包/逐字节复现上游（`on_sent` 现携带 `ack_eliciting`，但以每个数据报而非每个 QUIC 包计数；ACK-only 报文仍进入带宽采样）；Brutal 未逐字节复现 Go 包级调度；1 MB 短传输在 250 ms/5% 下方差大；v0.4.0 未重跑完整官方弱网对照与 10 Gbps 级测试；回环 profile 数据不代表公网。
 - **代理增强的兼容性**：HTTP/2/Upgrade 仅本地代理增强；`masquerade.listenHTTPS` 仅 HTTP/1.1；HTTP/3 伪装站点不处理 `CONNECT`。
-- **CLI 与上游差异**：`ping` 无地址时输出 `RTT X.XX ms`（fork 兼容；有地址为 TCP connect 时间）；`speedtest` 默认按时间 10 秒（`--data-size 0` 仍按时间）；`cert` 默认 host 为系统主机名（失败回退 localhost），`--valid-for` 支持 humantime（含 `d`）；`check-update` 使用 GitHub Releases API（上游更新 API 不同），结果仍同时打印到 stdout；`acl test` 拒绝 port 0/空 host；日志格式与上游 zap 对齐（console/json、本地 RFC3339、epoch 毫秒浮点、FATAL），但 `connected to server` 省略官方 `ech` 字段（Quinn 未暴露 ECH 接受状态），`server up and running` 与监听器日志报告实际绑定地址而非配置字符串，`mimic stopped` 记为 ERROR 而不退出进程；调试 env 在未显式指定日志级别时提升默认级别。未实现的上游 CLI 细节以最终帮助为准。
+- **CLI 与上游差异**：`ping` 无地址时输出 `RTT X.XX ms`（fork 兼容；有地址为 TCP connect 时间）；`speedtest` 默认按时间 10 秒（`--data-size 0` 仍按时间）；`cert` 默认 host 为系统主机名（失败回退 localhost），`--valid-for` 支持 humantime（含 `d`）；`check-update` 使用 GitHub Releases API（上游更新 API 不同），结果仍同时打印到 stdout；`acl test` 拒绝 port 0/空 host；日志格式与上游 zap 对齐（console/json、本地 RFC3339、epoch 毫秒浮点、FATAL），但 `connected to server` 省略官方 `ech` 字段（Quinn 未暴露 ECH 接受状态），`server up and running` 与监听器日志报告实际绑定地址而非配置字符串，`mimic stopped` 记为 ERROR 而不退出进程；服务端收到 SIGINT/SIGTERM 后会通知客户端并记录 `server stopped`，但 Hysteria-R 客户端退出时仍不等待 QUIC CONNECTION_CLOSE 发送；调试 env 在未显式指定日志级别时提升默认级别。未实现的上游 CLI 细节以最终帮助为准。
 - **服务端/管理**：管理 API 为明文 HTTP，缺少 `/dump/streams`；无每用户带宽配额；`trafficStats` 需独立密钥；`auth.command` 参数在进程列表可见；`auth.http` 超时 8 秒（上游 10 秒）。
 - **未实现/未覆盖**：本地代理的 HTTP/2/Upgrade 为超出上游的扩展（上游仅 HTTP/1.1 且剥离 Upgrade）；SOCKS5 BIND/UDP 分片与上游一致地不支持/忽略；无 DNS 出站（仅 ACL 前置 resolver）；无 TUN 服务端；Windows/macOS 不支持透明代理；10 Gbps 级基准与完整官方弱网矩阵未重跑；部分跨特性组合（如 Mimic+ChromeParrot、TUN+Realms、ECH+Gecko、ACME+mTLS 端到端）未验证。
 - **发布**：GitHub Actions 的 macOS/Windows/musl 运行、Release 7 资产与 GHCR 多架构镜像已在 v0.4.0 实际验证通过；Linux glibc 产物要求 glibc 2.39+（旧发行版用 musl 静态产物）。
@@ -388,7 +388,7 @@ docker run --rm -p 443:443/udp -v "$PWD/examples:/etc/hysteria-r:ro" \
 
 ## 库接口
 
-[Client](src/client.rs) 可克隆。TCP 隧道实现 Tokio 的异步读写接口；每个 UDP 关联由 [UdpSession](src/udp.rs) 管理，释放对象即移除会话。服务端使用 `Server::bind(config).await?.run().await`；嵌入已有监听器时可调用 `serve_proxy`。v0.4.0 还公开了 `tun::TunServer`、`outbound::Engine`（Resolver→ACL→Outbound 管线与 `acl_test`）、`ech::{generate,load_keys}`、`policy::translate_legacy_acl`、`firewall` 与 `transparent` 辅助接口。
+[Client](src/client.rs) 可克隆。TCP 隧道实现 Tokio 的异步读写接口；每个 UDP 关联由 [UdpSession](src/udp.rs) 管理，释放对象即移除会话。服务端使用 `Server::bind(config).await?.run().await`（需要优雅关闭/通知客户端时用 `run_with_shutdown(shutdown)`）；嵌入已有监听器时可调用 `serve_proxy`。v0.4.0 还公开了 `tun::TunServer`、`outbound::Engine`（Resolver→ACL→Outbound 管线与 `acl_test`）、`ech::{generate,load_keys}`、`policy::translate_legacy_acl`、`firewall` 与 `transparent` 辅助接口。
 
 ```rust
 use hysteria_r::{Client, config};

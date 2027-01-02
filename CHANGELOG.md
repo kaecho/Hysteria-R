@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-02
+
+本版本在 v0.4.1 基础上对齐官方 Hysteria [app/v2.14.2](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.2) 的行为修复：服务端关闭/重启时通知已连接客户端、BBR 在“只发 ACK”时保持 STARTUP、ChromeParrot 客户端不再发送 ECN 标记，并补充 Mimic + 分享链接回归测试。官方 v2.14.2 中其余修复（每包内存分配、本地 IP 变化后的 `sendmsg: invalid argument`）属于 2.14.0 引入的 Go/quic-go 回归，Hysteria-R 使用 Quinn/rustls，不存在对应代码路径；Go 依赖与 quic-go 版本更新也不适用于本仓库。
+
+### 修复
+
+- **服务端关闭通知客户端**：新增 `Server::run_with_shutdown`（`Server::run` 保持原语义）；CLI 收到 SIGINT/SIGTERM 后停止接受新连接、向所有已连接客户端发送 QUIC `CONNECTION_CLOSE`（HTTP/3 `NO_ERROR` 0x100），等待会话结束与连接排空（上限 2s）后再清理 Mimic/Realm/防火墙，并记录与上游一致的 `server stopped` 日志。客户端可立即重连，不再等待 30s 空闲超时。见 `src/server.rs`、`src/main.rs`、`tests/shutdown.rs`。
+- **BBR ACK-only STARTUP 修复（上游 #1764）**：`vendor/quinn-proto` 的 `Controller::on_sent` 增加 `ack_eliciting` 参数；Hysteria-R BBR 按上游 v2.14.2 记录最近两轮 ACK-only/ACK-eliciting 发送计数，在 `maybe_app_limited` 中识别“以接收为主、只发 ACK”的场景，避免 STARTUP 在 ACK 速率处提前结束导致下载后上传起步慢；ACK-only 报文不再计入 BBR 的 `bytes_in_flight`。新增 3 个移植自上游 `bbr_startup_test.go` 的测试（ACK 流保持 STARTUP、满带宽退出、丢包退出）。
+- **ChromeParrot 不再发送 ECN 标记**：`vendor/quinn-proto` 中 ChromeParrot 客户端连接（含路径迁移后）禁用出站 ECN（`sending_ecn = false`），与上游 v2.14.2 / quic-go v0.67.0 一致；`disableChromeParrot: true` 的普通客户端仍发送 ECT(0)。新增库单元测试（通过记录 `Transmit.ecn` 验证实际出站标记）与 vendored quinn-proto 测试。
+- **Mimic + 分享链接**：确认 `Client::new` 在启动 Mimic 前完成 `hysteria2://`/`hy2://` 展开（`normalize`），覆盖上游 #1768 对应场景；新增 `tests/mimic.rs::client_starts_mimic_with_share_uri_server` 与配置测试（`hysteria2:4443` 等主机名不被误判为 URI、URI 重复 normalize 保持主机/端口）。
+- **测试修复**：`tests/interop_v04.rs::start_rust_server` 改为精确匹配 `server up and running`，避免在启用 masquerade 监听时误取 `masquerade HTTP server up and running` 的地址（v0.4.1 日志对齐后遗留的测试解析问题）。
+
+### 变更
+
+- `Cargo.toml`/`Cargo.lock` 版本升至 `0.4.2`；无新增依赖。
+- 兼容性基准更新为官方 `app/v2.14.2`（commit `a9dfca7`）；README、兼容性记录与专题文档同步更新。
+
+### 测试与验证
+
+- `cargo test --release --locked` 全量 **557 passed + 37 ignored**（0 failed；本机未设置 `HYSTERIA_OFFICIAL`/`PEBBLE_BIN`）：库单元测试 334 + 1 ignored（含新增 BBR 3、ChromeParrot ECN 1、配置 1）、`shutdown.rs` 2、`mimic.rs` 3、`config_compat` 12、`chrome_parrot` 5 + 4 ignored、`loopback` 15、`commands` 13、`outbound` 16、`realm` 10 + 3 ignored、`sniff` 8、`transparent` 16 + 1 helper、`tun` 6 + 1 helper、`interop_netops` 3 + 7 ignored、`interop_ech` 4、`ech` 11、`acme` 15、`acme_dns` 6 等；`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo build --release --locked` 通过；`vendor/quinn-proto` 328 tests + 3 doc-tests 通过。
+- 官方 v2.14.2 互通（本机从 `app/v2.14.2` 构建的 `/tmp/hysteria-official-v2.14.2`）：`interop` 9/9、`interop_ech` 4/4、`ech` 11/11、`chrome_parrot` 官方 4/4、`realm` 官方 3/3、`interop_netops` 7/7、`interop_v04` 8/8（7 官方 + 1 helper；ACME+ECH 因未安装 Pebble 按预期跳过）均通过。
+- 关闭通知实测：库级用例中客户端在服务端触发关闭后约 0.1ms 观察到连接关闭、服务端约 83ms 完成排空；同地址重启后原 `Client` 约 3–10ms 完成重连；CLI SIGTERM 用例客户端约 1.6ms 观察到关闭、服务端正常退出并输出 `received signal, shutting down gracefully` 与 `server stopped`。
+
 ## [0.4.1] - 2027-01-01
 
 本版本为兼容性与稳定性修复版本，在 v0.4.0 基础上修复与官方 Hysteria v2.14.1 的配置兼容、日志格式、ChromeParrot 接收窗口、流重组 gap 上限与 Realm 客户端日志地址问题；兼容性基准仍为官方 [app/v2.14.1](https://github.com/HyNetworks/hysteria/releases/tag/app/v2.14.1)。

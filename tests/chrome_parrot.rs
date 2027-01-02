@@ -9,7 +9,7 @@
 //! * the captured official and Rust fingerprints in `tools/fixtures/` satisfy
 //!   the structural ChromeParrot checks and agree with each other.
 //!
-//! Interop tests against the official Hysteria v2.14.1 binary are `#[ignore]`d
+//! Interop tests against the official Hysteria v2.14.2 binary are `#[ignore]`d
 //! and skipped unless `HYSTERIA_OFFICIAL` points at it:
 //!
 //! ```text
@@ -1107,7 +1107,7 @@ async fn official_ping(official: &Path, config: &Path, target: SocketAddr) -> Re
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn official_chrome_client_rust_server() -> Result<()> {
     let name = "official_chrome_client_rust_server";
     let Some(official) = official_bin(name)? else {
@@ -1138,7 +1138,7 @@ async fn official_chrome_client_rust_server() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn rust_chrome_client_official_server() -> Result<()> {
     let name = "rust_chrome_client_official_server";
     let Some(official) = official_bin(name)? else {
@@ -1176,7 +1176,7 @@ async fn rust_chrome_client_official_server() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn ech_chrome_parrot_rust_client_official_server() -> Result<()> {
     let name = "ech_chrome_parrot_rust_client_official_server";
     let Some(official) = official_bin(name)? else {
@@ -1232,7 +1232,7 @@ async fn ech_chrome_parrot_rust_client_official_server() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn ech_chrome_parrot_official_client_rust_server() -> Result<()> {
     let name = "ech_chrome_parrot_official_client_rust_server";
     let Some(official) = official_bin(name)? else {

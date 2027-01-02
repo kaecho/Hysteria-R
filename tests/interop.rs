@@ -1,7 +1,7 @@
-//! Optional cross-implementation interop tests against the official Hysteria v2.14.1 binary.
+//! Optional cross-implementation interop tests against the official Hysteria v2.14.2 binary.
 //!
 //! These tests are `#[ignore]`d because they need an external Go binary. Point
-//! `HYSTERIA_OFFICIAL` at a locally built official `hysteria` v2.14.1 executable:
+//! `HYSTERIA_OFFICIAL` at a locally built official `hysteria` v2.14.2 executable:
 //!
 //! ```text
 //! HYSTERIA_OFFICIAL=/tmp/hysteria-official \
@@ -99,7 +99,7 @@ struct InteropSpec {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn default_quic_rust_server_official_client() -> Result<()> {
     let name = "default_quic_rust_server_official_client";
     let Some(official) = official_bin(name)? else {
@@ -121,7 +121,7 @@ async fn default_quic_rust_server_official_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn default_quic_official_server_rust_client() -> Result<()> {
     let name = "default_quic_official_server_rust_client";
     let Some(official) = official_bin(name)? else {
@@ -143,7 +143,7 @@ async fn default_quic_official_server_rust_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn salamander_rust_server_official_client() -> Result<()> {
     let name = "salamander_rust_server_official_client";
     let Some(official) = official_bin(name)? else {
@@ -165,7 +165,7 @@ async fn salamander_rust_server_official_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn salamander_official_server_rust_client() -> Result<()> {
     let name = "salamander_official_server_rust_client";
     let Some(official) = official_bin(name)? else {
@@ -187,7 +187,7 @@ async fn salamander_official_server_rust_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn gecko_rust_server_official_client() -> Result<()> {
     let name = "gecko_rust_server_official_client";
     let Some(official) = official_bin(name)? else {
@@ -209,7 +209,7 @@ async fn gecko_rust_server_official_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn gecko_official_server_rust_client() -> Result<()> {
     let name = "gecko_official_server_rust_client";
     let Some(official) = official_bin(name)? else {
@@ -231,7 +231,7 @@ async fn gecko_official_server_rust_client() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.1 binary"]
+#[ignore = "requires HYSTERIA_OFFICIAL pointing at the official Hysteria v2.14.2 binary"]
 async fn ech_rust_client_official_server() -> Result<()> {
     let name = "ech_rust_client_official_server";
     let Some(official) = official_bin(name)? else {
@@ -608,13 +608,13 @@ async fn run_interop_inner(
 fn official_bin(test: &str) -> Result<Option<PathBuf>> {
     let Some(raw) = std::env::var_os("HYSTERIA_OFFICIAL") else {
         eprintln!(
-            "SKIP {test}: HYSTERIA_OFFICIAL is not set; point it at a local official Hysteria v2.14.1 binary to run interop tests"
+            "SKIP {test}: HYSTERIA_OFFICIAL is not set; point it at a local official Hysteria v2.14.2 binary to run interop tests"
         );
         return Ok(None);
     };
     if raw.is_empty() {
         eprintln!(
-            "SKIP {test}: HYSTERIA_OFFICIAL is empty; point it at a local official Hysteria v2.14.1 binary to run interop tests"
+            "SKIP {test}: HYSTERIA_OFFICIAL is empty; point it at a local official Hysteria v2.14.2 binary to run interop tests"
         );
         return Ok(None);
     }

@@ -963,6 +963,15 @@ pub struct Bbr {
     num_loss_events_in_round: u64,
     bytes_lost_in_round: u64,
 
+    /// ACK-only transmissions, ACK-eliciting transmissions and bytes in
+    /// ACK-eliciting transmissions in the current and previous round. Matches
+    /// upstream `acksSent`/`packetsSent`/`bytesSent` (v2.14.2 BBR). Quinn
+    /// reports one `on_sent` per datagram, so these count transmissions rather
+    /// than individual coalesced/GSO packets.
+    acks_sent: [u64; 2],
+    packets_sent: [u64; 2],
+    bytes_sent: [u64; 2],
+
     bytes_in_flight: u64,
     last_sample_is_app_limited: bool,
     has_no_app_limited_sample: bool,
@@ -1030,6 +1039,9 @@ impl Bbr {
             current_round_trip_end: None,
             num_loss_events_in_round: 0,
             bytes_lost_in_round: 0,
+            acks_sent: [0; 2],
+            packets_sent: [0; 2],
+            bytes_sent: [0; 2],
             bytes_in_flight: 0,
             last_sample_is_app_limited: false,
             has_no_app_limited_sample: false,
@@ -1151,8 +1163,22 @@ impl Bbr {
         min_rtt_expired
     }
 
+    /// Whether the peer is the one sending: over the last two rounds this side
+    /// sent mostly ACKs, plus the PINGs and window updates that go with them.
+    /// That steady trickle fills its own tiny BDP, but it says nothing about
+    /// the path, so it must not end STARTUP (upstream Hysteria v2.14.2
+    /// `onlyAcking`).
+    fn only_acking(&self) -> bool {
+        let packets = self.packets_sent[0].saturating_add(self.packets_sent[1]);
+        self.acks_sent[0].saturating_add(self.acks_sent[1]) > packets
+            && self.bytes_sent[0].saturating_add(self.bytes_sent[1])
+                < packets.saturating_mul(self.current_mtu) / 2
+    }
+
     fn maybe_app_limited(&mut self, prior_in_flight: u64) {
-        if prior_in_flight < self.get_target_cwnd(1.0) {
+        if prior_in_flight < self.get_target_cwnd(1.0)
+            || (!self.is_at_full_bandwidth && prior_in_flight < self.cwnd && self.only_acking())
+        {
             self.sampler.on_app_limited();
         }
     }
@@ -1397,13 +1423,23 @@ impl Bbr {
             .max(self.min_cwnd);
     }
 
-    fn sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {
+    fn sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64, ack_eliciting: bool) {
         let prior_in_flight = self.bytes_in_flight;
         if prior_in_flight == 0 {
             self.exiting_quiescence = true;
         }
-        self.bytes_in_flight = prior_in_flight.saturating_add(bytes);
         self.max_sent_packet_number = last_packet_number;
+        if ack_eliciting {
+            self.packets_sent[0] = self.packets_sent[0].saturating_add(1);
+            self.bytes_sent[0] = self.bytes_sent[0].saturating_add(bytes);
+            self.bytes_in_flight = prior_in_flight.saturating_add(bytes);
+        } else {
+            self.acks_sent[0] = self.acks_sent[0].saturating_add(1);
+        }
+        // Quinn reports every datagram, including ACK-only ones. The sampler
+        // still records them (documented difference from upstream's sampler),
+        // while `acks_sent`/`packets_sent`/`bytes_sent` track the ACK stream for
+        // `only_acking`.
         self.sampler
             .on_sent(now, bytes, prior_in_flight, last_packet_number);
     }
@@ -1504,6 +1540,9 @@ impl Bbr {
         if is_round_start {
             self.num_loss_events_in_round = 0;
             self.bytes_lost_in_round = 0;
+            self.acks_sent = [0, self.acks_sent[0]];
+            self.packets_sent = [0, self.packets_sent[0]];
+            self.bytes_sent = [0, self.bytes_sent[0]];
         }
         self.event_acked_bytes = 0;
     }
@@ -1556,8 +1595,8 @@ impl Bbr {
 }
 
 impl Controller for Bbr {
-    fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {
-        self.sent(now, bytes, last_packet_number);
+    fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64, ack_eliciting: bool) {
+        self.sent(now, bytes, last_packet_number, ack_eliciting);
     }
 
     fn on_ack(
@@ -1660,7 +1699,7 @@ mod tests {
             for _ in 0..packets {
                 let packet = self.next_packet;
                 self.next_packet += 1;
-                self.bbr.sent(self.now, bytes, packet);
+                self.bbr.sent(self.now, bytes, packet, true);
                 self.in_flight += bytes;
                 self.sent.push_back((self.now, bytes, packet));
             }
@@ -1681,6 +1720,189 @@ mod tests {
         fn round(&mut self, packets: u64, rtt: Duration) {
             self.send(packets, TEST_PACKET);
             self.ack_all(rtt);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct PacketInFlight {
+        number: u64,
+        size: u64,
+        sent: Instant,
+        due: Instant,
+        lost: bool,
+    }
+
+    /// Port of upstream v2.14.2 `bbr_startup_test.go` `testPath`: feeds the
+    /// controller the same sequence of ACK-only and data packets that quic-go
+    /// reports, including out-of-order ACK/loss delivery after each RTT.
+    struct StartupHarness {
+        bbr: Bbr,
+        now: Instant,
+        next_packet: u64,
+        bytes_in_flight: u64,
+        in_flight: VecDeque<PacketInFlight>,
+    }
+
+    impl StartupHarness {
+        fn new(profile: Profile, min_rtt: Duration) -> Self {
+            let now = Instant::now();
+            let mut bbr = Bbr::new(profile, TEST_MTU, 0x5eed, false);
+            // Mirror upstream's constantRTT RTTStatsProvider: MinRTT() is
+            // available from the start.
+            bbr.min_rtt = min_rtt;
+            bbr.rtt_min = min_rtt;
+            bbr.min_rtt_timestamp = Some(now);
+            Self {
+                bbr,
+                now,
+                next_packet: 0,
+                bytes_in_flight: 0,
+                in_flight: VecDeque::new(),
+            }
+        }
+
+        fn send_ack_only(&mut self) {
+            let packet = self.next_packet;
+            self.next_packet += 1;
+            self.bbr.sent(self.now, 40, packet, false);
+        }
+
+        fn send(&mut self, size: u64, rtt: Duration, lost: bool) {
+            let packet = self.next_packet;
+            self.next_packet += 1;
+            self.bytes_in_flight += size;
+            self.bbr.sent(self.now, size, packet, true);
+            self.in_flight.push_back(PacketInFlight {
+                number: packet,
+                size,
+                sent: self.now,
+                due: self.now + rtt,
+                lost,
+            });
+        }
+
+        fn wait(&mut self, duration: Duration) {
+            let end = self.now + duration;
+            while let Some(packet) = self.in_flight.front().copied() {
+                if packet.due > end {
+                    break;
+                }
+                self.in_flight.pop_front();
+                self.now = packet.due;
+                if packet.lost {
+                    self.bytes_in_flight -= packet.size;
+                    self.bbr
+                        .loss_event(self.now, packet.sent, false, packet.size);
+                } else {
+                    let remaining = self.bytes_in_flight - packet.size;
+                    self.bbr
+                        .ack(self.now, packet.sent, packet.size, self.bbr.min_rtt);
+                    self.bbr
+                        .end_acks(self.now, remaining, false, Some(packet.number));
+                    self.bytes_in_flight = remaining;
+                }
+            }
+            self.now = end;
+        }
+    }
+
+    fn for_each_profile(mut test: impl FnMut(Profile)) {
+        for profile in [
+            Profile::Standard,
+            Profile::Conservative,
+            Profile::Aggressive,
+        ] {
+            test(profile);
+        }
+    }
+
+    /// The receiving side of a transfer sends ACKs, a PING with every 20th of
+    /// them, and window updates. If that trickle ended STARTUP, a later transfer
+    /// in this direction would have to start from its rate (upstream #1764).
+    #[test]
+    fn startup_survives_ack_only_stream() {
+        for (name, every, size) in [
+            ("0.5 Mbps", Duration::from_millis(1), 60u64),
+            ("5 Mbps", Duration::from_micros(250), 150),
+        ] {
+            for_each_profile(|profile| {
+                let mut path = StartupHarness::new(profile, Duration::from_millis(100));
+                let start = path.now;
+                while path.now.saturating_duration_since(start) < Duration::from_secs(4) {
+                    for _ in 0..19 {
+                        path.send_ack_only();
+                    }
+                    let rtt =
+                        if path.now.saturating_duration_since(start) > Duration::from_millis(300) {
+                            Duration::from_millis(120)
+                        } else {
+                            Duration::from_millis(100)
+                        };
+                    path.send(size, rtt, false);
+                    path.wait(every);
+                }
+                assert_eq!(
+                    path.bbr.mode,
+                    Mode::Startup,
+                    "{name} {profile:?}: STARTUP ended while only ACKing"
+                );
+                assert!(
+                    !path.bbr.is_at_full_bandwidth,
+                    "{name} {profile:?}: full bandwidth detected while only ACKing"
+                );
+            });
+        }
+    }
+
+    /// A sender with unlimited data must leave STARTUP once the path is full.
+    #[test]
+    fn startup_ends_when_path_is_full() {
+        for_each_profile(|profile| {
+            let mut path = StartupHarness::new(profile, Duration::from_millis(50));
+            let mut path_free = path.now;
+            for _ in 0..2000 {
+                while path.bytes_in_flight < path.bbr.window() {
+                    if path_free < path.now {
+                        path_free = path.now;
+                    }
+                    path_free += Duration::from_millis(1); // 9.6 Mbps
+                    let rtt =
+                        path_free.saturating_duration_since(path.now) + Duration::from_millis(50);
+                    path.send(TEST_PACKET, rtt, false);
+                }
+                path.wait(Duration::from_millis(1));
+            }
+            assert!(
+                path.bbr.is_at_full_bandwidth,
+                "{profile:?}: STARTUP did not end on a full path"
+            );
+        });
+    }
+
+    /// So must one that sends more than the path can carry, even if it never
+    /// fills its congestion window: nothing else reacts to loss in STARTUP.
+    #[test]
+    fn startup_ends_when_path_drops_packets() {
+        for (name, size, acks) in [
+            ("messages", TEST_PACKET, 0usize),
+            ("small datagrams", TEST_PACKET / 4, 0),
+            ("upload during a download", TEST_PACKET, 19),
+        ] {
+            for_each_profile(|profile| {
+                let mut path = StartupHarness::new(profile, Duration::from_millis(100));
+                let every = Duration::from_millis(4) * (size as u32) / (TEST_PACKET as u32);
+                for i in 0..1000 {
+                    for _ in 0..acks {
+                        path.send_ack_only();
+                    }
+                    path.send(size, Duration::from_millis(100), i % 3 == 2);
+                    path.wait(every);
+                }
+                assert!(
+                    path.bbr.is_at_full_bandwidth,
+                    "{name} {profile:?}: STARTUP did not end under loss"
+                );
+            });
         }
     }
 

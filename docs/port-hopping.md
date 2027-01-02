@@ -2,7 +2,7 @@
 
 端口跳跃让客户端在一条 QUIC 连接上周期性地更换服务端 UDP 端口，用于缓解运营商或中间设备针对单个 UDP 端口的限速与阻断。若限制针对 UDP 本身而非某个端口，端口跳跃无效，需要改用混淆、ChromeParrot 或 Mimic 等（见 [Gecko](gecko.md)、[ChromeParrot](chrome-parrot.md)、[Mimic](mimic.md)）。
 
-Hysteria-R 的客户端支持与上游 [Hysteria v2.14.1 端口跳跃](https://v2.hysteria.network/zh/docs/advanced/Port-Hopping/)一致的地址格式和 `transport.udp` 选项。v0.4.0 起，**服务端也支持 `listen: :20000-50000` / 逗号并集**：绑定端口并集的首个端口，并在 Linux 上自动安装 nftables/iptables 重定向规则（退出时清理）；也可以继续用运维手动配置的 REDIRECT/DNAT 规则。
+Hysteria-R 的客户端支持与上游 [Hysteria v2.14.2 端口跳跃](https://v2.hysteria.network/zh/docs/advanced/Port-Hopping/)一致的地址格式和 `transport.udp` 选项。v0.4.0 起，**服务端也支持 `listen: :20000-50000` / 逗号并集**：绑定端口并集的首个端口，并在 Linux 上自动安装 nftables/iptables 重定向规则（退出时清理）；也可以继续用运维手动配置的 REDIRECT/DNAT 规则。
 
 示例：[examples/port-hopping.yaml](../examples/port-hopping.yaml)（客户端）、[examples/server-port-range.yaml](../examples/server-port-range.yaml)（服务端端口段）。
 
@@ -132,7 +132,7 @@ table inet hysteria_porthopping {
 - `REDIRECT` 把目标地址改写为本机、目标端口改写为监听端口，仅适用于服务端本机监听；若服务端在另一台主机或容器后，需要改为 DNAT 并保证回包路由。
 - 服务端监听 `:8443` 时 `listen` 解析为 IPv4 `0.0.0.0:8443`；IPv6 客户端需服务端监听 `[::]:8443` 并配置 ip6tables 规则（或使用 `[::]:20000-20002` 自动双栈重定向）。
 - 云防火墙/安全组也要放行整个 UDP 端口段，而不仅是监听端口。
-- 若服务端使用官方 Hysteria v2.14.1，它同样支持 `listen: :20000-50000` 在 Linux 上自动配置 nftables/iptables；Rust 服务端已对齐该能力。
+- 若服务端使用官方 Hysteria v2.14.2，它同样支持 `listen: :20000-50000` 在 Linux 上自动配置 nftables/iptables；Rust 服务端已对齐该能力。
 
 ## 本地验证
 
