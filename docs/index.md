@@ -42,7 +42,7 @@ features:
     title: Censorship resistance
     details: ChromeParrot handshake mimicry, Gecko and Salamander obfuscation, ECH, Realms UDP hole punching, port hopping, and optional eBPF Mimic.
     link: /guides/ech
-    linkText: Explore the guides
+    linkText: Explore advanced guides
   - icon:
       src: /icons/network.svg
       alt: ''
